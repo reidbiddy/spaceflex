@@ -1,0 +1,157 @@
+"""One-command SpaceFlex release.
+
+Bumps APP_VERSION in spaceflex.py, builds dist/SpaceFlex.exe with PyInstaller, then
+publishes it to the GitHub repo named in UPDATE_CONFIG["github_repo"] as a release.
+SpaceFlex's own updater reads that repo's newest release, so every run of this makes
+the new build show up in the app's bottom bar.
+
+Usage:
+    python release.py              bump the patch version, build, publish
+    python release.py 3.0.0        publish that exact version
+    python release.py --dry-run    version stays as-is, build only, publish nothing
+
+One-time setup: install the GitHub CLI and sign in once.
+
+    winget install --id GitHub.cli -e
+    gh auth login
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(ROOT, "spaceflex.py")
+EXE = os.path.join(ROOT, "dist", "SpaceFlex.exe")
+ICON = os.path.join(ROOT, "spaceflex.ico")
+SPEC = os.path.join(ROOT, "SpaceFlex.spec")
+VER_RE = re.compile(r'^APP_VERSION = "([0-9]+(?:\.[0-9]+)*)"$', re.M)
+REPO_RE = re.compile(r'"github_repo":\s*"([^"]*)"')
+NUMVER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
+
+
+def read_source():
+    with open(SRC, encoding="utf-8") as f:
+        return f.read()
+
+
+def get_version(src):
+    m = VER_RE.search(src)
+    if not m:
+        sys.exit("Could not find APP_VERSION in spaceflex.py")
+    return m.group(1)
+
+
+def get_repo(src):
+    m = REPO_RE.search(src)
+    repo = (m.group(1) if m else "").strip()
+    if not repo:
+        sys.exit("Set UPDATE_CONFIG['github_repo'] in spaceflex.py before releasing")
+    return repo
+
+
+def bump(version):
+    parts = [int(p) for p in version.split(".")]
+    parts[-1] += 1
+    return ".".join(str(p) for p in parts)
+
+
+def find_gh():
+    """gh from PATH, or straight from its install folder when PATH has not refreshed yet."""
+    found = shutil.which("gh")
+    if found:
+        return found
+    for base in (os.environ.get("ProgramW6432"), os.environ.get("ProgramFiles"),
+                 os.environ.get("ProgramFiles(x86)")):
+        if base:
+            candidate = os.path.join(base, "GitHub CLI", "gh.exe")
+            if os.path.isfile(candidate):
+                return candidate
+    return None
+
+
+def run(cmd, quiet=False):
+    print("+ " + " ".join(cmd))
+    return subprocess.run(cmd, cwd=ROOT, capture_output=quiet, text=True)
+
+
+def build():
+    if not os.path.isfile(ICON):
+        sys.exit(f"Missing {ICON} - the exe icon and the in-app window icon both come "
+                 "from it, so refusing to build without it")
+    if os.path.isfile(SPEC):
+        # Build from the tracked spec. Handing PyInstaller the script instead makes it
+        # rewrite SpaceFlex.spec with this machine's absolute paths, undoing the fix
+        # that lets a fresh clone build.
+        cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", SPEC]
+    else:
+        cmd = [sys.executable, "-m", "PyInstaller", "--onefile", "--windowed",
+               "--collect-all", "customtkinter", "--collect-all", "psutil",
+               "--noconfirm", "--name", "SpaceFlex",
+               "--icon", ICON, "--add-data", f"{ICON}{os.pathsep}."]
+        cmd.append(SRC)
+    if run(cmd).returncode != 0 or not os.path.isfile(EXE):
+        sys.exit("Build failed - nothing was published")
+
+
+def commit_bump(version):
+    if not os.path.isdir(os.path.join(ROOT, ".git")):
+        return
+    run(["git", "add", SRC], quiet=True)
+    done = run(["git", "commit", "-m", f"Release {version}"], quiet=True)
+    if done.returncode == 0:
+        run(["git", "push"], quiet=True)
+
+
+def publish(repo, version):
+    gh = find_gh()
+    if gh is None:
+        print("\nGitHub CLI not found. One-time setup:\n"
+              "  winget install --id GitHub.cli -e --source winget\n  gh auth login")
+        return 1
+    if run([gh, "auth", "status"], quiet=True).returncode != 0:
+        print("\nGitHub CLI is not signed in. Run this once, then try again:\n  gh auth login")
+        return 1
+    tag = f"v{version}"
+    exists = run([gh, "release", "view", tag, "--repo", repo], quiet=True).returncode == 0
+    if exists:
+        rc = run([gh, "release", "upload", tag, EXE, "--repo", repo, "--clobber"]).returncode
+    else:
+        rc = run([gh, "release", "create", tag, EXE, "--repo", repo,
+                  "--title", f"SpaceFlex {version}",
+                  "--notes", f"SpaceFlex {version}"]).returncode
+    if rc != 0:
+        sys.exit("Publishing failed - check the output above")
+    print(f"\nPublished {tag} to {repo}. SpaceFlex offers this build on its next launch.")
+
+
+def main(argv):
+    args = argv[1:]
+    dry = "--dry-run" in args
+    explicit = next((a for a in args if NUMVER_RE.match(a)), None)
+
+    src = read_source()
+    repo = get_repo(src)
+    old = get_version(src)
+    version = explicit or (old if dry else bump(old))
+
+    if version != old:
+        with open(SRC, "w", encoding="utf-8", newline="") as f:
+            f.write(VER_RE.sub(f'APP_VERSION = "{version}"', src, count=1))
+        print(f"Version {old} -> {version}")
+    else:
+        print(f"Version {version} (unchanged)")
+
+    build()
+    print(f"Built {EXE}")
+    if dry:
+        print("Dry run - nothing published.")
+        return 0
+
+    commit_bump(version)
+    return publish(repo, version)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

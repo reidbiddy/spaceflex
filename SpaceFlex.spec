@@ -1,17 +1,33 @@
 # -*- mode: python ; coding: utf-8 -*-
+import os
+
 from PyInstaller.utils.hooks import collect_all
+
+# Resolved from the spec file, not from the machine it was first generated on, so a
+# fresh clone builds anywhere. Run: python -m PyInstaller --noconfirm SpaceFlex.spec
+HERE = SPECPATH if "SPECPATH" in globals() else os.getcwd()
+SRC = os.path.join(HERE, "spaceflex.py")
+ICON = os.path.join(HERE, "spaceflex.ico")
+if not os.path.isfile(ICON):
+    raise SystemExit(
+        f"Missing {ICON} - the exe icon and the in-app window icon both come from "
+        "it, so refusing to build without it."
+    )
 
 datas = []
 binaries = []
 hiddenimports = []
-tmp_ret = collect_all('customtkinter')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-datas += [('spaceflex.ico', '.')]
-
+for pkg in ("customtkinter", "psutil"):
+    pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
+    datas += pkg_datas
+    binaries += pkg_binaries
+    hiddenimports += pkg_hidden
+# bundled so resource_path() finds the window icon inside the onefile archive
+datas += [(ICON, ".")]
 
 a = Analysis(
-    ['spaceflex.py'],
-    pathex=[],
+    [SRC],
+    pathex=[HERE],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
@@ -43,5 +59,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon='spaceflex.ico',
+    icon=ICON,
 )

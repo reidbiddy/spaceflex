@@ -1,7 +1,7 @@
 """
 SpaceFlex - PC optimizer with Game Mode (Windows)
 Requires: pip install psutil customtkinter pillow
-Build:    pyinstaller --onefile --windowed --collect-all customtkinter
+Build:    pyinstaller --onefile --windowed --collect-all customtkinter --collect-all psutil
           --icon spaceflex.ico --add-data "spaceflex.ico;." --name SpaceFlex spaceflex.py
 Optional: drop a photo named preview.jpg next to spaceflex.py (or the built .exe), or in an
           "assets" folder beside it, to use it as the Display page's before/after preview.
@@ -152,9 +152,171 @@ def set_startup(hn, name, on):
 
 HIGH_PERF = "8c5e7fda-e8bf-4a96-9a85-a69e23a8c635"
 BALANCED = "381b4222-f694-41f0-9685-ff5bb260df2e"
-BACKGROUND_APPS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe",
-                   "discord.exe", "spotify.exe", "onedrive.exe", "teams.exe", "ms-teams.exe",
-                   "skype.exe", "dropbox.exe"}
+
+# ------------------------------------------------------------ background apps
+# The BACKGROUND page can only close processes listed here. Anything that is not
+# on this list is never offered, and Windows/driver processes are filtered out of
+# the "heavy apps" section even if they somehow appear.
+# name (no .exe): (label, group, ticked by default)
+STOPPABLE = {
+    # launchers - pointless while you are not gaming
+    "steam": ("Steam", "LAUNCHER", True),
+    "steamwebhelper": ("Steam", "LAUNCHER", True),
+    "gameoverlayui": ("Steam", "LAUNCHER", True),
+    "epicgameslauncher": ("Epic Games", "LAUNCHER", True),
+    "epicwebhelper": ("Epic Games", "LAUNCHER", True),
+    "battle.net": ("Battle.net", "LAUNCHER", True),
+    "riotclientservices": ("Riot Client", "LAUNCHER", True),
+    "riotclientux": ("Riot Client", "LAUNCHER", True),
+    "riotclientcrashhandler": ("Riot Client", "LAUNCHER", True),
+    "eadesktop": ("EA app", "LAUNCHER", True),
+    "eabackgroundservice": ("EA app", "LAUNCHER", True),
+    "origin": ("EA app", "LAUNCHER", True),
+    "ubisoftconnect": ("Ubisoft Connect", "LAUNCHER", True),
+    "ubisoftconnectwebhelper": ("Ubisoft Connect", "LAUNCHER", True),
+    "galaxyclient": ("GOG Galaxy", "LAUNCHER", True),
+    "galaxyclienthelper": ("GOG Galaxy", "LAUNCHER", True),
+    "overwolf": ("Overwolf", "LAUNCHER", True),
+    "overwolfbrowser": ("Overwolf", "LAUNCHER", True),
+    # updaters and telemetry
+    "googleupdate": ("Google Update", "UPDATER", True),
+    "googleupdateonetime": ("Google Update", "UPDATER", True),
+    "googlecrashhandler": ("Google Update", "UPDATER", True),
+    "googlecrashhandler64": ("Google Update", "UPDATER", True),
+    "microsoftedgeupdate": ("Edge Update", "UPDATER", True),
+    "microsoftedgeupdatem": ("Edge Update", "UPDATER", True),
+    "adobearm": ("Adobe Updater", "UPDATER", True),
+    "ccxprocess": ("Adobe Creative Cloud", "UPDATER", True),
+    "jusched": ("Java Updater", "UPDATER", True),
+    "officeclicktorun": ("Office Click-to-Run", "UPDATER", True),
+    "nvidia web helper": ("GeForce Experience", "UPDATER", True),
+    # chat and media - only if you are not using them
+    "discord": ("Discord", "CHAT", False),
+    "discordcanary": ("Discord", "CHAT", False),
+    "discordptb": ("Discord", "CHAT", False),
+    "slack": ("Slack", "CHAT", False),
+    "telegram": ("Telegram", "CHAT", False),
+    "whatsapp": ("WhatsApp", "CHAT", False),
+    "zoom": ("Zoom", "CHAT", False),
+    "teams": ("Teams", "CHAT", False),
+    "ms-teams": ("Teams", "CHAT", False),
+    "skype": ("Skype", "CHAT", False),
+    "spotify": ("Spotify", "MEDIA", False),
+    "tidal": ("TIDAL", "MEDIA", False),
+    # hardware software - closing may turn off RGB, fan curves or macro keys
+    "icue": ("Corsair iCUE", "VENDOR", False),
+    "armourycrate": ("Armoury Crate", "VENDOR", False),
+    "asusupdatechecker": ("Armoury Crate", "VENDOR", False),
+    "razercentral": ("Razer Central", "VENDOR", False),
+    "razer synapse": ("Razer Synapse", "VENDOR", False),
+    "logioptionsplus": ("Logitech Options+", "VENDOR", False),
+    # sync - closing stops the folder syncing until you reopen it
+    "onedrive": ("OneDrive", "SYNC", False),
+    "dropbox": ("Dropbox", "SYNC", False),
+    "googledrivefs": ("Google Drive", "SYNC", False),
+}
+
+# Groups that never start ticked: closing hardware software can drop fan curves, RGB or macro
+# keys, and closing a sync client pauses syncing until it is reopened. You can still tick them.
+OPT_IN_GROUPS = ("VENDOR", "SYNC")
+
+
+def stoppable_by_label():
+    """label -> the process names (.exe) that make up that app, for GAME MODE and PROFILES."""
+    out = {}
+    for key, (label, _group, _default) in STOPPABLE.items():
+        exe = key if key.endswith(".exe") else key + ".exe"
+        names = out.setdefault(label, [])
+        if exe not in names:
+            names.append(exe)
+    return {label: sorted(names) for label, names in out.items()}
+
+
+# Never offered: shell, security and system plumbing.
+PROTECTED = {
+    "system", "idle", "registry", "memory compression", "smss", "csrss", "wininit", "winlogon",
+    "services", "lsass", "lsaiso", "svchost", "dwm", "explorer", "fontdrvhost", "ctfmon",
+    "sihost", "taskhostw", "audiodg", "spoolsv", "searchhost", "searchindexer", "searchapp",
+    "startmenuexperiencehost", "shellexperiencehost", "textinputhost", "runtimebroker",
+    "applicationframehost", "lockapp", "taskmgr", "msmpeng", "nissrv", "securityhealthservice",
+    "securityhealthsystray", "smartscreen", "sppsvc", "wudfhost", "conhost", "dllhost",
+    "backgroundtaskhost", "widgets", "widgetservice", "phoneexperiencehost", "yourphone",
+    "sechealthui", "securityhealthui", "msedgewebview2", "gamebar", "gamebarftserver",
+    "xboxgamebarwidgets", "nvidia overlay", "nvidia share", "nvcontainer", "nvsphelper64",
+    "spaceflex", "python", "pythonw",
+}
+
+
+def _proc_key(p):
+    name = (p.info.get("name") or "").lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _proc_ram(p):
+    mi = p.info.get("memory_info")
+    return int(mi.rss) if mi else 0
+
+
+def scan_closeable():
+    """Running apps that match STOPPABLE, grouped per app."""
+    me = os.getpid()
+    base = os.path.abspath(sys.executable).lower()
+    groups = {}
+    for p in psutil.process_iter(["pid", "name", "memory_info", "exe"]):
+        try:
+            entry = STOPPABLE.get(_proc_key(p))
+            if not entry or p.info["pid"] == me:
+                continue
+            exe = str(p.info.get("exe") or "")
+            if exe and os.path.abspath(exe).lower() == base:
+                continue
+            label, group, default = entry
+            g = groups.get(label)
+            if not g:
+                g = groups[label] = {"label": label, "group": group, "default": default,
+                                     "pids": [], "ram": 0}
+            g["pids"].append(p.info["pid"])
+            g["ram"] += _proc_ram(p)
+        except (psutil.Error, OSError):
+            continue
+    return sorted(groups.values(), key=lambda g: (-g["ram"], g["label"]))
+
+
+def scan_heavy(skip_labels=(), limit=10, floor=150 * 1024 * 1024):
+    """Big user apps that are not on the safe list, grouped per process name."""
+    me, parent = os.getpid(), os.getppid()
+    base = os.path.abspath(sys.executable).lower()
+    root = os.path.abspath(os.environ.get("SystemRoot") or r"C:\Windows").lower()
+    skip = {s.lower() for s in skip_labels}
+    found = {}
+    for p in psutil.process_iter(["pid", "name", "memory_info", "exe", "username"]):
+        try:
+            key = _proc_key(p)
+            pid = p.info["pid"]
+            if not key or pid in (me, parent) or key in PROTECTED or key in skip:
+                continue
+            ram = _proc_ram(p)
+            if ram < floor:
+                continue
+            user = str(p.info.get("username") or "").upper()
+            if user.endswith(("SYSTEM", "LOCAL SERVICE", "NETWORK SERVICE")):
+                continue
+            exe = str(p.info.get("exe") or "")
+            if not exe:
+                continue
+            path = os.path.abspath(exe).lower()
+            if path == base or path.startswith(root + os.sep):
+                continue
+            g = found.get(key)
+            if not g:
+                g = found[key] = {"label": key + ".exe", "group": "APP", "default": False,
+                                  "pids": [], "ram": 0}
+            g["pids"].append(pid)
+            g["ram"] += ram
+        except (psutil.Error, OSError):
+            continue
+    out = sorted(found.values(), key=lambda g: -g["ram"])
+    return out[:limit]
 
 
 def powercfg(*args):
@@ -173,8 +335,50 @@ def set_high_performance():
 
 
 def set_windows_game_mode(on):
-    k = winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\GameBar")
-    winreg.SetValueEx(k, "AutoGameModeEnabled", 0, winreg.REG_DWORD, int(on))
+    """True/False sets it, None deletes the value so the Windows default applies again.
+
+    Returns True when the registry now holds the requested state.
+    """
+    if not winreg:
+        return False
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\GameBar") as k:
+            if on is None:
+                try:
+                    winreg.DeleteValue(k, "AutoGameModeEnabled")
+                except OSError:
+                    pass        # was never set - nothing to undo, and that is the goal
+            else:
+                winreg.SetValueEx(k, "AutoGameModeEnabled", 0, winreg.REG_DWORD, int(bool(on)))
+        return True
+    except OSError:
+        return False
+
+
+def active_power_plan():
+    """(guid, friendly name) of the scheme Windows is running, or ("", "") if unknown."""
+    try:
+        out = powercfg("/getactivescheme").stdout or ""
+    except Exception:
+        return "", ""
+    guid = find_guid(out)
+    if not guid:
+        return "", ""
+    name = out
+    if "(" in out and ")" in out:
+        name = out[out.find("(") + 1:out.rfind(")")]
+    return guid, name.strip()
+
+
+def game_mode_state():
+    """True/False as Windows has it stored, or None when it was never set."""
+    if not winreg:
+        return None
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\GameBar") as k:
+            return bool(winreg.QueryValueEx(k, "AutoGameModeEnabled")[0])
+    except OSError:
+        return None
 
 
 # ---- profiles + benchmark helpers
@@ -525,7 +729,7 @@ LICENSE_CONFIG = {
     "recheck_days": 7,         # re-verify with the server this often (offline keeps working)
     "dev_tools": False,        # true = always show DEV TOOLS. MUST be false in builds you sell.
 }
-PREMIUM_PAGES = {"GAME MODE", "PROFILES", "DISPLAY", "DISK"}
+PREMIUM_PAGES = {"GAME MODE", "PROFILES", "DISPLAY", "DISK", "BACKGROUND"}
 LICENSE_FILE = os.path.join(CONFIG_DIR, "license.json")
 DEV_FILE = os.path.join(CONFIG_DIR, "dev.json")
 GUMROAD_VERIFY = "https://api.gumroad.com/v2/licenses/verify"
@@ -898,6 +1102,11 @@ class Toggle(ctk.CTkButton):
         if self.on_flip:
             self.on_flip(self.is_on)
 
+    def set_state(self, on):
+        """Show a state read from Windows, without firing the click callback."""
+        self.is_on = bool(on)
+        self._paint()
+
     def get(self):
         return self.is_on
 
@@ -911,10 +1120,10 @@ def button(parent, text, primary=False, **kw):
                          text_color=TEXT, **kw)
 
 
-def checkbox(parent, text):
+def checkbox(parent, text, **kw):
     return ctk.CTkCheckBox(parent, text=text, corner_radius=0, border_width=1, font=MONO,
                            fg_color=ACCENT, hover_color=ACCENT, border_color=MUTED,
-                           checkmark_color="#000000", text_color=TEXT)
+                           checkmark_color="#000000", text_color=TEXT, **kw)
 
 
 def field(parent, placeholder=""):
@@ -938,6 +1147,8 @@ class App(ctk.CTk):
         except Exception:
             pass
         self.prev_plan = None
+        self.prev_game_mode = None
+        self._gm_saved = False
         self.bench_cells = []
         self._closing = False
         self.settings = load_settings()
@@ -974,8 +1185,8 @@ class App(ctk.CTk):
         builders = {"OVERVIEW": self.pg_overview, "GAME MODE": self.pg_game,
                     "PROFILES": self.pg_profiles, "DISPLAY": self.pg_display,
                     "NETWORK": self.pg_network, "DISK": self.pg_disk,
-                    "CLEANER": self.pg_clean, "STARTUP": self.pg_start,
-                    "LICENSE": self.pg_license}
+                    "CLEANER": self.pg_clean, "BACKGROUND": self.pg_background,
+                    "STARTUP": self.pg_start, "LICENSE": self.pg_license}
         if devtools_enabled():
             builders["DEV TOOLS"] = self.pg_dev
         for i, (name, build) in enumerate(builders.items(), 1):
@@ -1070,6 +1281,10 @@ class App(ctk.CTk):
             b.configure(text_color=TEXT if on else MUTED, fg_color=EMPTY if on else "transparent")
             strip.configure(fg_color=ACCENT if on else PANEL)
         self.pages[name].grid(row=0, column=1, sticky="nsew")
+        if name == "BACKGROUND" and hasattr(self, "bg_list"):
+            self.refresh_background()
+        if name == "GAME MODE" and hasattr(self, "sw_plan"):
+            self.after(10, self.refresh_game_state)
 
     def head(self, fr, title, sub):
         ctk.CTkLabel(fr, text=title, font=("Consolas", 22, "bold"), text_color=TEXT).pack(
@@ -1218,8 +1433,10 @@ class App(ctk.CTk):
     def pg_game(self, fr):
         self.head(fr, "GAME MODE", "FREE RESOURCES BEFORE YOU PLAY. EVERYTHING IS REVERSIBLE.")
         p = self.panel(fr, "System tweaks")
-        self.sw_plan = self._toggle_row(p, "High Performance power plan")
-        self.sw_gm = self._toggle_row(p, "Windows Game Mode")
+        # built OFF and filled in from the real system state whenever the page opens,
+        # so it never claims a tweak is on when Windows is not actually running it
+        self.sw_plan = self._toggle_row(p, "High Performance power plan", on=False)
+        self.sw_gm = self._toggle_row(p, "Windows Game Mode", on=False)
 
         p = self.panel(fr, "Close background apps  (save your work first)")
         top = ctk.CTkFrame(p, fg_color="transparent")
@@ -1247,10 +1464,10 @@ class App(ctk.CTk):
         self.build_bench(fr)
         self.refresh_apps()
 
-    def _toggle_row(self, parent, label):
+    def _toggle_row(self, parent, label, on=True):
         r = ctk.CTkFrame(parent, fg_color="transparent")
         r.pack(fill="x", padx=14, pady=(0, 10))
-        t = Toggle(r, on=True)
+        t = Toggle(r, on=on)
         t.pack(side="left")
         ctk.CTkLabel(r, text=label, font=MONO, text_color=TEXT).pack(side="left", padx=(12, 0))
         return t
@@ -1265,11 +1482,13 @@ class App(ctk.CTk):
                 mem[n] = mem.get(n, 0) + p.info["memory_info"].rss
             except Exception:
                 pass
-        found = sorted(((n, m) for n, m in mem.items() if n in BACKGROUND_APPS), key=lambda x: -x[1])
-        for n, m in found:
-            cb = checkbox(self.app_frame, f"{n}   {fmt(m)}")
+        # same safe list as the BACKGROUND page, one row per app
+        by_label = stoppable_by_label()
+        found = scan_closeable()
+        for g in found:
+            cb = checkbox(self.app_frame, f"{g['label']}   {fmt(g['ram'])}")
             cb.pack(anchor="w", pady=4, padx=6)
-            self.app_vars[n] = cb
+            self.app_vars[g["label"]] = (cb, by_label.get(g["label"], []))
         if not found:
             ctk.CTkLabel(self.app_frame, text="NO KNOWN BACKGROUND APPS RUNNING",
                          font=MONO_S, text_color=MUTED).pack(pady=12)
@@ -1279,13 +1498,39 @@ class App(ctk.CTk):
             self.game_menu.set(top[0])
 
     def activate(self):
-        close = [n for n, cb in self.app_vars.items() if cb.get()]
+        close = [n for cb, names in self.app_vars.values() if cb.get() for n in names]
         self.game_status.configure(text="MEASURING...")
         self.start_boost(self.sw_plan.get(), self.sw_gm.get(), close)
 
     def restore(self):
-        powercfg("/setactive", self.prev_plan or BALANCED)
-        self.game_status.configure(text="POWER PLAN RESTORED")
+        """Undo exactly what ACTIVATE changed - nothing more, and no stale values."""
+        done, failed = [], []
+        if self.prev_plan:
+            if powercfg("/setactive", self.prev_plan).returncode == 0:
+                done.append("POWER PLAN")
+            else:
+                failed.append("POWER PLAN")
+            self.prev_plan = None
+        if self._gm_saved:
+            # prev_game_mode may be None (never configured) - that deletes the value
+            if set_windows_game_mode(self.prev_game_mode):
+                done.append("GAME MODE")
+            else:
+                failed.append("GAME MODE")
+            self._gm_saved, self.prev_game_mode = False, None
+        parts = [f"RESTORED {x}" for x in done] + [f"COULD NOT RESTORE {x}" for x in failed]
+        self.game_status.configure(text="   |   ".join(parts) or "NOTHING TO RESTORE")
+        self.refresh_game_state()
+
+    def refresh_game_state(self):
+        """Point the toggles at what Windows is actually doing right now."""
+        if not hasattr(self, "sw_plan"):
+            return
+        guid, name = active_power_plan()
+        # a duplicated High Performance scheme keeps its own GUID but the same name
+        high = bool(guid) and (guid.lower() == HIGH_PERF or "high performance" in name.lower())
+        self.sw_plan.set_state(high)
+        self.sw_gm.set_state(bool(game_mode_state()))
 
     def boost(self):
         name = self.game_menu.get()
@@ -1358,9 +1603,11 @@ class App(ctk.CTk):
         if plan:
             self.prev_plan = self.prev_plan or find_guid(powercfg("/getactivescheme").stdout)
             msgs.append("POWER PLAN OK" if set_high_performance() else "POWER PLAN UNCHANGED")
-        if gm and winreg:
-            set_windows_game_mode(True)
-            msgs.append("GAME MODE ON")
+        if gm:
+            if not self._gm_saved:          # remember it once, before we change it
+                self.prev_game_mode = game_mode_state()
+                self._gm_saved = True
+            msgs.append("GAME MODE ON" if set_windows_game_mode(True) else "GAME MODE FAILED")
         closed = close_processes(set(close))
         if closed:
             msgs.append(f"{closed} PROCESSES CLOSED")
@@ -1385,7 +1632,8 @@ class App(ctk.CTk):
             else:
                 miss = text + "  PRIORITY NOT SET (GAME NOT FOUND OR PROTECTED)"
                 self.safe_after(lambda: self.notify(miss))
-        self.after(1500, self.refresh_apps)
+        self.safe_after(self.refresh_apps)
+        self.safe_after(self.refresh_game_state)
 
     # ---- profiles
     def pg_profiles(self, fr):
@@ -1423,13 +1671,16 @@ class App(ctk.CTk):
         self.pf_boost = self._toggle_row(p, "Set game to high CPU priority")
         ctk.CTkLabel(p, text="CLOSE THESE APPS ON LAUNCH", font=MONO_S, text_color=MUTED).pack(
             anchor="w", padx=14, pady=(4, 4))
-        grid = ctk.CTkFrame(p, fg_color="transparent")
-        grid.pack(fill="x", padx=14, pady=(0, 10))
+        grid = ctk.CTkScrollableFrame(p, height=150, fg_color="transparent", corner_radius=0,
+                                      scrollbar_fg_color=BG, scrollbar_button_color=BORDER,
+                                      scrollbar_button_hover_color=MUTED)
+        grid.pack(fill="x", padx=8, pady=(0, 10))
         self.pf_close = {}
-        for i, n in enumerate(sorted(BACKGROUND_APPS)):
-            cb = checkbox(grid, n)
-            cb.grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 24), pady=3)
-            self.pf_close[n] = cb
+        by_label = stoppable_by_label()
+        for i, label in enumerate(sorted(by_label)):
+            cb = checkbox(grid, label)
+            cb.grid(row=i // 3, column=i % 3, sticky="w", padx=(6, 24), pady=3)
+            self.pf_close[label] = (cb, by_label[label])
         row = ctk.CTkFrame(p, fg_color="transparent")
         row.pack(fill="x", padx=14, pady=(0, 14))
         button(row, "SAVE PROFILE", primary=True, width=160, command=self.save_profile).pack(side="left")
@@ -1460,7 +1711,8 @@ class App(ctk.CTk):
         self.profiles.append({"name": name, "process": proc, "path": self.pf_path.get().strip(),
                               "plan": self.pf_plan.get(), "gamemode": self.pf_gm.get(),
                               "boost": self.pf_boost.get(),
-                              "close": [n for n, cb in self.pf_close.items() if cb.get()]})
+                              "close": [n for cb, names in self.pf_close.values()
+                                        if cb.get() for n in names]})
         save_profiles(self.profiles)
         for e in (self.pf_name, self.pf_proc, self.pf_path):
             e.delete(0, "end")
@@ -1826,6 +2078,17 @@ class App(ctk.CTk):
         ctk.CTkLabel(row, text=f"VERSION {APP_VERSION}", font=MONO, text_color=TEXT).pack(side="left")
         button(row, "CHECK FOR UPDATES", width=180,
                command=lambda: self.check_updates(manual=True)).pack(side="left", padx=12)
+        row2 = ctk.CTkFrame(p, fg_color="transparent")
+        row2.pack(fill="x", padx=14, pady=(0, 4))
+        self.upd_auto = Toggle(row2, on=self.auto_update())
+        self.upd_auto.pack(side="left")
+        self.upd_auto.on_flip = self.set_auto_update
+        ctk.CTkLabel(row2, text="INSTALL UPDATES ON LAUNCH WITHOUT ASKING", font=MONO,
+                     text_color=TEXT).pack(side="left", padx=(10, 0))
+        ctk.CTkLabel(p, text="ON: A NEW BUILD DOWNLOADS AND REPLACES SPACEFLEX BY ITSELF, THEN REOPENS.\n"
+                             "OFF: THE BOTTOM BAR SHOWS THE UPDATE AND WAITS FOR A CLICK.",
+                     font=MONO_S, text_color=MUTED, wraplength=740, justify="left").pack(
+            anchor="w", padx=14, pady=(0, 10))
 
         p = self.panel(fr, "Activation")
         row = ctk.CTkFrame(p, fg_color="transparent")
@@ -2108,6 +2371,17 @@ class App(ctk.CTk):
         self.refresh_access()
 
     # ---- updates
+    def auto_update(self):
+        return bool(self.settings.get("updates", {}).get("auto_install", False))
+
+    def set_auto_update(self, state):
+        self.settings["updates"] = {**self.settings.get("updates", {}),
+                                    "auto_install": bool(state)}
+        try:
+            save_settings(self.settings)
+        except OSError:
+            pass
+
     def check_updates(self, manual=False):
         if self._upd_busy:
             return
@@ -2133,6 +2407,10 @@ class App(ctk.CTk):
             return
         self.update_info = info
         if version_tuple(info["version"]) > version_tuple(APP_VERSION):
+            if self.auto_update() and getattr(sys, "frozen", False):
+                self.upd_lbl.configure(text=f"UPDATING TO {info['version']}...", text_color=ACCENT)
+                self._begin_download(info)
+                return
             self.upd_lbl.configure(text=f"UPDATE {info['version']} - CLICK TO INSTALL",
                                    text_color=ACCENT)
             if manual:
@@ -2153,6 +2431,9 @@ class App(ctk.CTk):
                 APP_NAME, f"Install SpaceFlex {info['version']}?\n\n"
                           "The app will close, replace itself, and reopen."):
             return
+        self._begin_download(info)
+
+    def _begin_download(self, info):
         self.upd_lbl.configure(text="DOWNLOADING 0%", text_color=ACCENT)
         dest = os.path.join(tempfile.gettempdir(), f"SpaceFlex_{info['version']}.exe")
         threading.Thread(target=self._dl_worker, args=(info, dest), daemon=True).start()
@@ -2338,13 +2619,19 @@ class App(ctk.CTk):
 
     def _clean(self, chosen):
         freed = skipped = 0
+        bin_kept = False
         for name in chosen:
             if name == RECYCLE:
-                freed += self.found[name][1]
+                # measure it rather than trusting it: only bytes that actually left the
+                # bin count as freed, and a failed empty is reported as such
+                before = recycle_size()
                 try:
                     ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, 0x7)
                 except Exception:
                     pass
+                got = max(before - recycle_size(), 0)
+                freed += got
+                bin_kept = bin_kept or bool(before and not got)
                 continue
             for f in self.found[name][0]:
                 s = fsize(f)
@@ -2353,8 +2640,223 @@ class App(ctk.CTk):
                     freed += s
                 except OSError:
                     skipped += 1
-        msg = f"DONE - {fmt(freed)} FREED" + (f"   ({skipped} IN USE, SKIPPED)" if skipped else "")
+        msg = f"DONE - {fmt(freed)} FREED"
+        if skipped:
+            msg += f"   ({skipped} IN USE, SKIPPED)"
+        if bin_kept:
+            msg += "   |   RECYCLE BIN NOT EMPTIED"
         self.safe_after(lambda: (self.clean_status.configure(text=msg), self.scan_btn.configure(state="normal")))
+
+    # ---- background
+    def pg_background(self, fr):
+        self.head(fr, "BACKGROUND", "CLOSE APPS YOU ARE NOT USING. NOTHING IS UNINSTALLED.")
+        row = ctk.CTkFrame(fr, fg_color="transparent")
+        row.pack(fill="x", padx=26)
+        button(row, "RESCAN", width=90, command=self.refresh_background).pack(side="left")
+        self.bg_sel_btn = button(row, "SELECT ALL", width=110, command=self.toggle_select_all)
+        self.bg_sel_btn.pack(side="left", padx=(8, 0))
+        self.bg_kill_all = button(row, "STOP ALL", primary=True, width=100,
+                                  command=self.stop_all_background)
+        self.bg_kill_all.pack(side="left", padx=(8, 0))
+        self.bg_kill = button(row, "CLOSE SELECTED", width=160, command=self.close_background)
+        self.bg_kill.pack(side="left", padx=(8, 0))
+        self.bg_status = ctk.CTkLabel(row, text="", font=MONO_S, text_color=MUTED)
+        self.bg_status.pack(side="left", padx=8)
+
+        self.bg_list = ctk.CTkScrollableFrame(
+            fr, fg_color=PANEL, corner_radius=0, border_width=1, border_color=BORDER,
+            scrollbar_fg_color=PANEL, scrollbar_button_color=BORDER,
+            scrollbar_button_hover_color=MUTED)
+        self.bg_list.pack(fill="both", expand=True, padx=26, pady=(12, 8))
+        ctk.CTkLabel(fr, font=MONO_S, text_color=MUTED, justify="left",
+                     text="ONLY KNOWN-SAFE APPS CAN BE CLOSED - WINDOWS, DRIVERS AND SECURITY "
+                          "ARE NEVER TOUCHED.  APPS YOU CLOSE CAN BE REOPENED NORMALLY.\n"
+                          "HARDWARE (VENDOR) AND SYNC APPS START UNTICKED - TICK THEM ONLY IF YOU MEAN TO.\n"
+                          "TO STOP THEM COMING BACK AT SIGN-IN, USE THE STARTUP PAGE."
+                     ).pack(anchor="w", padx=26, pady=(0, 12))
+        self.bg_vars = {}
+        self.refresh_background()
+
+    def refresh_background(self, status=""):
+        for w in self.bg_list.winfo_children():
+            w.destroy()
+        self.bg_vars, self.bg_safe = {}, set()
+        apps = scan_closeable()
+        total = sum(g["ram"] for g in apps)
+        self._bg_section("SAFE TO CLOSE")
+        self._bg_header()
+        if not apps:
+            ctk.CTkLabel(self.bg_list, text="NOTHING FROM THE SAFE LIST IS RUNNING.",
+                         font=MONO_S, text_color=MUTED).pack(anchor="w", padx=12, pady=10)
+        for g in apps:
+            self._bg_row(g)
+        heavy = scan_heavy([g["label"] for g in apps])
+        if heavy:
+            self._bg_section("OTHER LARGE APPS - NOT ON THE SAFE LIST, TICK ONLY WHAT YOU RECOGNISE",
+                             MUTED)
+            self._bg_header()
+            for g in heavy:
+                self._bg_row(g, muted=True, safe=False)
+        self.bg_status.configure(text=status or f"{len(apps)} APPS - {fmt(total)} CLOSEABLE")
+        for b in (self.bg_kill, self.bg_kill_all, self.bg_sel_btn):
+            b.configure(state="normal")
+        self._sync_sel_btn()
+
+    def _bg_section(self, text, color=ACCENT):
+        ctk.CTkLabel(self.bg_list, text=text, font=MONO_S, text_color=color).pack(
+            anchor="w", padx=12, pady=(12, 4))
+
+    def _bg_header(self):
+        row = ctk.CTkFrame(self.bg_list, fg_color="transparent")
+        row.pack(fill="x", padx=8)
+        ctk.CTkLabel(row, text="", width=28).pack(side="left")
+        ctk.CTkLabel(row, text="APP", font=MONO_S, text_color=MUTED, width=210,
+                     anchor="w").pack(side="left", padx=(10, 0))
+        ctk.CTkLabel(row, text="TYPE", font=MONO_S, text_color=MUTED, width=80,
+                     anchor="w").pack(side="left")
+        ctk.CTkLabel(row, text="PROCS", font=MONO_S, text_color=MUTED, width=60,
+                     anchor="w").pack(side="left")
+        ctk.CTkLabel(row, text="MEMORY", font=MONO_S, text_color=MUTED, width=90,
+                     anchor="e").pack(side="right", padx=(0, 8))
+
+    def _bg_row(self, g, muted=False, safe=True):
+        row = ctk.CTkFrame(self.bg_list, fg_color="transparent")
+        row.pack(fill="x", padx=8, pady=2)
+        cb = checkbox(row, "", width=28, **(({"command": self._sync_sel_btn}) if safe else {}))
+        cb.pack(side="left")
+        # safe apps start ticked so STOP ALL works without any checking; hardware and sync
+        # apps are the exception and stay off until you tick them yourself
+        if safe and g["group"] not in OPT_IN_GROUPS:
+            cb.select()
+        ctk.CTkLabel(row, text=g["label"], font=MONO_B, text_color=LINE2 if muted else TEXT,
+                     width=210, anchor="w").pack(side="left", padx=(10, 0))
+        ctk.CTkLabel(row, text=g["group"], font=MONO_S, text_color=MUTED,
+                     width=80, anchor="w").pack(side="left")
+        ctk.CTkLabel(row, text=f"{len(g['pids'])} PROC", font=MONO_S, text_color=MUTED,
+                     width=60, anchor="w").pack(side="left")
+        ctk.CTkLabel(row, text=fmt(g["ram"]), font=MONO, text_color=ACCENT,
+                     width=90, anchor="e").pack(side="right", padx=(0, 8))
+        key = f"{g['label']}|{g['pids'][0]}"
+        self.bg_vars[key] = (cb, g)
+        if safe:
+            self.bg_safe.add(key)
+
+    def _bulk_rows(self):
+        """Rows SELECT ALL / CLEAR may touch: safe apps, minus the opt-in VENDOR and SYNC groups."""
+        return [cb for key, (cb, g) in self.bg_vars.items()
+                if key in self.bg_safe and g["group"] not in OPT_IN_GROUPS]
+
+    def _sync_sel_btn(self):
+        bulk = self._bulk_rows()
+        self.bg_sel_btn.configure(
+            text="CLEAR" if bulk and all(cb.get() for cb in bulk) else "SELECT ALL")
+
+    def toggle_select_all(self):
+        """Ticks every safe app except VENDOR and SYNC, which can only be ticked one by one."""
+        bulk = self._bulk_rows()
+        if not bulk:
+            return
+        turn_on = not all(cb.get() for cb in bulk)
+        for cb in bulk:
+            cb.select() if turn_on else cb.deselect()
+        self._sync_sel_btn()
+
+    def stop_all_background(self):
+        """Closes the ticked safe-to-close apps - the safe section only, never the heavy apps."""
+        chosen = [g for key, (cb, g) in self.bg_vars.items() if key in self.bg_safe and cb.get()]
+        if not chosen:
+            messagebox.showinfo(APP_NAME, "Tick the safe apps you want to close, or press SELECT ALL first.")
+            return
+        self._confirm_and_close(chosen)
+
+    def close_background(self):
+        chosen = [g for cb, g in self.bg_vars.values() if cb.get()]
+        if not chosen:
+            messagebox.showinfo(APP_NAME, "Tick the apps you want to close first.")
+            return
+        self._confirm_and_close(chosen)
+
+    def _confirm_and_close(self, chosen):
+        names = "\n".join(f"  {g['label']}" for g in chosen)
+        if not messagebox.askyesno(
+                APP_NAME, f"Close {len(chosen)} app{'s' if len(chosen) != 1 else ''} and free about "
+                          f"{fmt(sum(g['ram'] for g in chosen))}?\n\n"
+                          f"{names}\n\nUnsaved work in these apps will be lost."):
+            return
+        for b in (self.bg_kill, self.bg_kill_all, self.bg_sel_btn):
+            b.configure(state="disabled")
+        self.bg_status.configure(text="CLOSING...")
+        self._bg_msg = None
+        threading.Thread(target=self._bg_close, args=(chosen,), daemon=True).start()
+        self.after(200, self._bg_watch)
+
+    def _bg_watch(self):
+        # Polled from the main thread, so it works even before the window's
+        # mainloop owns the Tk queue.
+        if self._closing:
+            return
+        if self._bg_msg is None:
+            self.after(200, self._bg_watch)
+        else:
+            msg, self._bg_msg = self._bg_msg, None
+            self.refresh_background(msg)
+
+    def _bg_close(self, chosen):
+        sent, still, denied = [], set(), set()
+        for g in chosen:
+            for pid in g["pids"]:
+                try:
+                    p = psutil.Process(pid)
+                except psutil.Error:
+                    continue            # already exited before we got to it
+                try:
+                    p.terminate()
+                except psutil.AccessDenied:
+                    denied.add(pid)
+                    still.add(pid)
+                except psutil.NoSuchProcess:
+                    pass                # it closed in the meantime
+                except psutil.Error:
+                    still.add(pid)      # could not signal it - do not claim it closed
+                else:
+                    sent.append(p)
+        try:                     # one shared wait instead of 2s per process
+            _gone, alive = psutil.wait_procs(sent, timeout=2.5)
+        except Exception:
+            alive = sent
+        for p in alive:
+            try:
+                p.kill()
+            except psutil.AccessDenied:
+                denied.add(p.pid)
+                still.add(p.pid)
+            except psutil.Error:
+                pass                # the survivor check below decides
+        for p in sent:
+            try:
+                if p.is_running():
+                    still.add(p.pid)
+            except psutil.Error:
+                pass                # NoSuchProcess -> it really did close
+        # a group counts as closed only when every one of its processes is gone and at
+        # least one of them was actually signalled by us (all-gone-before is not a win)
+        hit = {p.pid for p in sent}
+        done = [g for g in chosen
+                if set(g["pids"]) & hit and not (set(g["pids"]) & still)]
+        msg = (f"CLOSED {len(done)} APP{'S' if len(done) != 1 else ''} - "
+               f"{fmt(sum(g['ram'] for g in done))} FREED")
+        notes = []
+        stuck = sorted({g["label"] for g in chosen if (set(g["pids"]) & still) - denied})
+        if stuck:
+            shown = ", ".join(stuck[:3]) + ("..." if len(stuck) > 3 else "")
+            notes.append(f"{len(stuck)} STILL RUNNING ({shown}) - PROTECTED OR RESTARTING")
+        if denied:
+            notes.append(f"{len(denied)} NEEDED ADMINISTRATOR")
+        if notes:
+            msg += "   |   " + "   |   ".join(notes)
+        elif not done:
+            msg = "NOTHING WAS RUNNING - NOTHING TO CLOSE"
+        self._bg_msg = msg
 
     # ---- startup
     def pg_start(self, fr):
