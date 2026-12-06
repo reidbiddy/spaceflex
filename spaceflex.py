@@ -319,6 +319,18 @@ def scan_heavy(skip_labels=(), limit=10, floor=150 * 1024 * 1024):
     return out[:limit]
 
 
+def top_consumers(limit=5):
+    """Heaviest processes by resident memory, biggest first. Safe to run off the Tk thread."""
+    use = {}
+    for p in psutil.process_iter(["name", "memory_info"]):
+        try:
+            name = p.info.get("name") or "-"
+            use[name] = use.get(name, 0) + int(p.info["memory_info"].rss)
+        except (psutil.Error, OSError, TypeError):
+            continue
+    return sorted(use.items(), key=lambda x: -x[1])[:limit]
+
+
 def powercfg(*args):
     return subprocess.run(["powercfg", *args], capture_output=True, text=True, creationflags=NOWIN)
 
@@ -409,27 +421,70 @@ def snapshot():
 
 
 def close_processes(names):
-    closed = 0
+    """Terminate matching processes and count only the ones confirmed gone.
+
+    Same shape as _bg_close: signal, wait for the batch, kill survivors, then count
+    what has really exited - never just what terminate() failed to raise on.
+    """
+    sent = []
     for p in psutil.process_iter(["name"]):
         if (p.info["name"] or "").lower() in names:
             try:
                 p.terminate()
-                closed += 1
-            except Exception:
+                sent.append(p)
+            except psutil.NoSuchProcess:
+                continue        # exited before we signalled it - not closed by us
+            except psutil.Error:
+                continue        # denied or protected - do not claim it
+    if not sent:
+        return 0
+    try:
+        _gone, alive = psutil.wait_procs(sent, timeout=2.5)
+    except Exception:
+        return 0            # cannot verify, so claim nothing
+    if alive:
+        for p in alive:
+            try:
+                p.kill()
+            except psutil.Error:
                 pass
-    return closed
+        try:
+            _gone, alive = psutil.wait_procs(alive, timeout=1.0)
+        except Exception:
+            pass            # keep the survivors we already know about
+    return len(sent) - len(alive)
 
 
 def set_priority(name):
+    """Set high priority on processes whose image name matches *name*.
+
+    Each match is pinned to a psutil.Process handle from the same process_iter snapshot,
+    so the nice() call is applied to the same process that was matched, closing the
+    lookup-to-action window for processes that exit and respawn under the same name.
+    Returns the number of processes successfully set.
+    """
+    name = name.lower()
     hit = 0
-    for p in psutil.process_iter(["name"]):
-        if (p.info["name"] or "").lower() == name.lower():
-            try:
-                p.nice(psutil.HIGH_PRIORITY_CLASS)
-                hit += 1
-            except Exception:
-                pass
+    for p in psutil.process_iter(["pid", "name"]):
+        if (p.info["name"] or "").lower() != name:
+            continue
+        try:
+            proc = psutil.Process(p.info["pid"])
+        except psutil.Error:
+            continue
+        try:
+            if not proc.is_running():
+                continue
+            proc.nice(psutil.HIGH_PRIORITY_CLASS)
+            hit += 1
+        except psutil.AccessDenied:
+            pass
+        except psutil.NoSuchProcess:
+            pass
+        except Exception:
+            pass
     return hit
+
 
 
 def gpu_name():
@@ -1165,6 +1220,8 @@ class App(ctk.CTk):
         self.dv = {**DISPLAY_DEFAULTS, **self.settings.get("display", {}).get("values", {})}
         self.effect = ColorEffect()
         self._dj = self._sj = None
+        self._scan_gen, self._scan_busy = {}, {}
+        self._tick_top = []
         self.after_img = None
 
         side = ctk.CTkFrame(self, width=210, corner_radius=0, fg_color=PANEL,
@@ -1264,8 +1321,31 @@ class App(ctk.CTk):
             return
         try:
             self.after(0, func)
-        except RuntimeError:
-            pass
+        except (RuntimeError, tk.TclError):
+            pass                # window already destroyed - nothing left to update
+
+    def background_scan(self, kind, work, done, skip_if_busy=False):
+        # psutil walks and subprocess calls belong here, not on the Tk thread; done()
+        # runs on the Tk thread and is dropped if a newer scan of the same kind started
+        if skip_if_busy and self._scan_busy.get(kind):
+            return
+        gen = self._scan_gen.get(kind, 0) + 1
+        self._scan_gen[kind] = gen
+        self._scan_busy[kind] = True
+
+        def runner():
+            try:
+                result = work()
+            except Exception:
+                result = None
+
+            def apply():
+                if self._scan_gen.get(kind) == gen:     # a newer scan took over otherwise
+                    self._scan_busy[kind] = False
+                    done(result)
+            self.safe_after(apply)
+
+        threading.Thread(target=runner, daemon=True).start()
 
     def show(self, name):
         if name != "LICENSE" and name in PREMIUM_PAGES and self.access == "expired":
@@ -1412,15 +1492,7 @@ class App(ctk.CTk):
             bar.set(pct)
             d.configure(text=txt)
         self.graph.push(cpu, mem.percent)
-        use = {}
-        for p in psutil.process_iter(["name", "memory_info"]):
-            try:
-                use[p.info["name"]] = use.get(p.info["name"], 0) + p.info["memory_info"].rss
-            except Exception:
-                pass
-        for (a, b), (n, r) in zip(self.toprows, sorted(use.items(), key=lambda x: -x[1])):
-            a.configure(text=n)
-            b.configure(text=fmt(r))
+        self.background_scan("top", top_consumers, self._show_top, skip_if_busy=True)
         self.status.configure(text=f"{APP_NAME.upper()} {APP_VERSION}   |   CPU {cpu:.0f}%   |   "
                                    f"MEM {mem.percent:.0f}%   |   ADMIN: {'YES' if is_admin() else 'NO'}"
                                    f"   |   {self.access_label()}")
@@ -1428,6 +1500,15 @@ class App(ctk.CTk):
         self.clock.configure(text=f"{time.strftime('%H:%M:%S')}   |   UPTIME "
                                    f"{uptime // 3600:02d}:{uptime % 3600 // 60:02d}")
         self.after(2000, self.tick)
+
+    def _show_top(self, rows):
+        rows = rows or []
+        for (a, b), (name, ram) in zip(self.toprows, rows):
+            a.configure(text=name)
+            b.configure(text=fmt(ram))
+        for a, b in self.toprows[len(rows):]:
+            a.configure(text="")
+            b.configure(text="")
 
     # ---- game mode
     def pg_game(self, fr):
@@ -1462,7 +1543,9 @@ class App(ctk.CTk):
         self.game_menu.pack(side="left")
         button(r, "BOOST", primary=True, width=100, command=self.boost).pack(side="left", padx=10)
         self.build_bench(fr)
-        self.refresh_apps()
+        # scanned once the window's main loop owns the Tk queue: a worker's safe_after()
+        # is silently dropped when it lands during __init__
+        self.after(0, self.refresh_apps)
 
     def _toggle_row(self, parent, label, on=True):
         r = ctk.CTkFrame(parent, fg_color="transparent")
@@ -1475,27 +1558,34 @@ class App(ctk.CTk):
     def refresh_apps(self):
         for w in self.app_frame.winfo_children():
             w.destroy()
-        self.app_vars, mem = {}, {}
-        for p in psutil.process_iter(["name", "memory_info"]):
-            try:
-                n = (p.info["name"] or "").lower()
-                mem[n] = mem.get(n, 0) + p.info["memory_info"].rss
-            except Exception:
-                pass
+        ctk.CTkLabel(self.app_frame, text="SCANNING...", font=MONO_S,
+                     text_color=MUTED).pack(pady=12)
+        self.background_scan("game", self._scan_game_apps, self._game_apps_done)
+
+    @staticmethod
+    def _scan_game_apps():
         # same safe list as the BACKGROUND page, one row per app
+        names = [name for name, _ram in top_consumers(30)]
+        return scan_closeable(), names
+
+    def _game_apps_done(self, result):
+        for w in self.app_frame.winfo_children():
+            w.destroy()
+        self.app_vars = {}
+        found, names = result if result else ([], [])
         by_label = stoppable_by_label()
-        found = scan_closeable()
         for g in found:
             cb = checkbox(self.app_frame, f"{g['label']}   {fmt(g['ram'])}")
             cb.pack(anchor="w", pady=4, padx=6)
             self.app_vars[g["label"]] = (cb, by_label.get(g["label"], []))
         if not found:
-            ctk.CTkLabel(self.app_frame, text="NO KNOWN BACKGROUND APPS RUNNING",
+            ctk.CTkLabel(self.app_frame,
+                         text=("NO KNOWN BACKGROUND APPS RUNNING" if result is not None else
+                               "COULD NOT READ THE PROCESS LIST"),
                          font=MONO_S, text_color=MUTED).pack(pady=12)
-        top = [n for n, _ in sorted(mem.items(), key=lambda x: -x[1])[:30]]
-        self.game_menu.configure(values=top or ["(none)"])
-        if top:
-            self.game_menu.set(top[0])
+        self.game_menu.configure(values=names or ["(none)"])
+        if names:
+            self.game_menu.set(names[0])
 
     def activate(self):
         close = [n for cb, names in self.app_vars.values() if cb.get() for n in names]
@@ -1535,15 +1625,25 @@ class App(ctk.CTk):
     def boost(self):
         name = self.game_menu.get()
         hit = denied = 0
-        for p in psutil.process_iter(["name"]):
-            if (p.info["name"] or "").lower() == name.lower():
-                try:
-                    p.nice(psutil.HIGH_PRIORITY_CLASS)
-                    hit += 1
-                except psutil.AccessDenied:
-                    denied += 1
-                except Exception:
-                    pass
+        name_l = name.lower()
+        for p in psutil.process_iter(["pid", "name"]):
+            if (p.info["name"] or "").lower() != name_l:
+                continue
+            try:
+                proc = psutil.Process(p.info["pid"])
+            except psutil.Error:
+                continue
+            try:
+                if not proc.is_running():
+                    continue
+                proc.nice(psutil.HIGH_PRIORITY_CLASS)
+                hit += 1
+            except psutil.AccessDenied:
+                denied += 1
+            except psutil.NoSuchProcess:
+                pass
+            except Exception:
+                pass
         if hit:
             text = f"{name.upper()} -> HIGH PRIORITY"
         elif denied:
@@ -1594,19 +1694,34 @@ class App(ctk.CTk):
             lbl.configure(text=text)
 
     def start_boost(self, plan, gm, close, launch=None, proc=None):
+        # record what ACTIVATE is about to change while we are still on the main thread,
+        # so RESTORE always has something to put back even while the worker is running
+        if plan and not self.prev_plan:
+            self.prev_plan = active_power_plan()[0] or None
+        if gm and not self._gm_saved:
+            self.prev_game_mode = game_mode_state()
+            self._gm_saved = True
         threading.Thread(target=self._boost_worker, args=(plan, gm, close, launch, proc),
                          daemon=True).start()
 
     def _boost_worker(self, plan, gm, close, launch, proc):
+        # powercfg, winreg and os.startfile can fail on a locked-down machine; anything
+        # escaping here would leave the status stuck on MEASURING... with no report
+        try:
+            self._boost(plan, gm, close, launch, proc)
+        except Exception:
+            self.safe_after(lambda: self.notify(
+                "BOOST FAILED PART WAY - SOME TWEAKS MAY NOT BE APPLIED"))
+        finally:
+            self.safe_after(self.refresh_apps)
+            self.safe_after(self.refresh_game_state)
+
+    def _boost(self, plan, gm, close, launch, proc):
         before = snapshot()
         msgs = []
         if plan:
-            self.prev_plan = self.prev_plan or find_guid(powercfg("/getactivescheme").stdout)
             msgs.append("POWER PLAN OK" if set_high_performance() else "POWER PLAN UNCHANGED")
         if gm:
-            if not self._gm_saved:          # remember it once, before we change it
-                self.prev_game_mode = game_mode_state()
-                self._gm_saved = True
             msgs.append("GAME MODE ON" if set_windows_game_mode(True) else "GAME MODE FAILED")
         closed = close_processes(set(close))
         if closed:
@@ -1632,8 +1747,6 @@ class App(ctk.CTk):
             else:
                 miss = text + "  PRIORITY NOT SET (GAME NOT FOUND OR PROTECTED)"
                 self.safe_after(lambda: self.notify(miss))
-        self.safe_after(self.refresh_apps)
-        self.safe_after(self.refresh_game_state)
 
     # ---- profiles
     def pg_profiles(self, fr):
@@ -2675,22 +2788,40 @@ class App(ctk.CTk):
                           "TO STOP THEM COMING BACK AT SIGN-IN, USE THE STARTUP PAGE."
                      ).pack(anchor="w", padx=26, pady=(0, 12))
         self.bg_vars = {}
-        self.refresh_background()
+        # no scan here - show() refreshes this page every time it is opened
 
     def refresh_background(self, status=""):
         for w in self.bg_list.winfo_children():
             w.destroy()
         self.bg_vars, self.bg_safe = {}, set()
+        ctk.CTkLabel(self.bg_list, text="SCANNING...", font=MONO_S,
+                     text_color=MUTED).pack(anchor="w", padx=12, pady=10)
+        self.bg_status.configure(text="SCANNING...")
+        for b in (self.bg_kill, self.bg_kill_all, self.bg_sel_btn):
+            b.configure(state="disabled")
+        self.background_scan("background", self._scan_background_apps,
+                             lambda res: self._background_done(res, status))
+
+    @staticmethod
+    def _scan_background_apps():
         apps = scan_closeable()
+        return apps, scan_heavy([g["label"] for g in apps])
+
+    def _background_done(self, result, status=""):
+        for w in self.bg_list.winfo_children():
+            w.destroy()
+        self.bg_vars, self.bg_safe = {}, set()
+        apps, heavy = result if result else ([], [])
         total = sum(g["ram"] for g in apps)
         self._bg_section("SAFE TO CLOSE")
         self._bg_header()
         if not apps:
-            ctk.CTkLabel(self.bg_list, text="NOTHING FROM THE SAFE LIST IS RUNNING.",
+            ctk.CTkLabel(self.bg_list,
+                         text=("NOTHING FROM THE SAFE LIST IS RUNNING." if result is not None else
+                               "COULD NOT READ THE PROCESS LIST."),
                          font=MONO_S, text_color=MUTED).pack(anchor="w", padx=12, pady=10)
         for g in apps:
             self._bg_row(g)
-        heavy = scan_heavy([g["label"] for g in apps])
         if heavy:
             self._bg_section("OTHER LARGE APPS - NOT ON THE SAFE LIST, TICK ONLY WHAT YOU RECOGNISE",
                              MUTED)
@@ -2802,13 +2933,22 @@ class App(ctk.CTk):
             self.refresh_background(msg)
 
     def _bg_close(self, chosen):
-        sent, still, denied = [], set(), set()
+        by_label = stoppable_by_label()
+        sent, still, denied, reused = [], set(), set(), set()
         for g in chosen:
+            expected = {n.lower() for n in (by_label.get(g["label"]) or [g["label"].lower()])}
             for pid in g["pids"]:
                 try:
                     p = psutil.Process(pid)
                 except psutil.Error:
                     continue            # already exited before we got to it
+                try:
+                    name = (p.name() or "").lower()
+                except psutil.Error:
+                    continue
+                if name not in expected:
+                    reused.add(pid)     # this pid is a different app than the one scanned
+                    continue
                 try:
                     p.terminate()
                 except psutil.AccessDenied:
@@ -2852,6 +2992,8 @@ class App(ctk.CTk):
             notes.append(f"{len(stuck)} STILL RUNNING ({shown}) - PROTECTED OR RESTARTING")
         if denied:
             notes.append(f"{len(denied)} NEEDED ADMINISTRATOR")
+        if reused:
+            notes.append(f"{len(reused)} CHANGED SINCE THE SCAN - LEFT ALONE")
         if notes:
             msg += "   |   " + "   |   ".join(notes)
         elif not done:
