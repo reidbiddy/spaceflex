@@ -2511,17 +2511,19 @@ class App(ctk.CTk):
         Windows Settings > Display > Graphics leaves that flag behind, so a badge drawn from
         it would keep claiming HIGH after Windows stopped doing it.
         """
-        if not getattr(self, "pf_gpu_badge", None):
+        if not self.pf_gpu_badge:
             return
-        todo = [(i, pf.get("path")) for i, pf in enumerate(self.profiles) if pf.get("gpu")]
+        # exactly the rows that carry a badge, so the read cannot outlive the labels
+        todo = [(i, self.profiles[i].get("path")) for i in self.pf_gpu_badge]
         self.background_scan("gpupref", lambda: [(i, gpu_pref_is_high(p)) for i, p in todo],
                              self._gpu_badges_done)
 
     def _gpu_badges_done(self, result):
+        hits = dict(result or [])       # empty when the read failed, so nothing is claimed
         for i, lbl in self.pf_gpu_badge.items():
-            high = dict(result or []).get(i)        # None = the read failed, so claim nothing
-            lbl.configure(text=("   GPU ?" if high is None else
-                                "   GPU HIGH" if high else "   GPU NOT SET"),
+            high = hits.get(i)          # None = the read failed, so claim nothing
+            lbl.configure(text="   " + ("GPU ?" if high is None else
+                                        "GPU HIGH" if high else "GPU NOT SET"),
                           text_color=ACCENT if high else MUTED)
 
     def delete_profile(self, i):
