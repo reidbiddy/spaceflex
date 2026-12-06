@@ -427,6 +427,72 @@ def save_profiles(profiles):
         json.dump(profiles, f, indent=2)
 
 
+# ---- undo journal
+# ACTIVATE records what it is about to change BEFORE it changes anything. That record is what
+# lets the next launch offer to put the machine back after a crash, a kill, or the updater's
+# relaunch - the in-memory prev_* fields die with the process.
+JOURNAL_FILE = os.path.join(CONFIG_DIR, "journal.json")
+JOURNAL_MAX = 5
+JOURNAL_DAYS = 7
+
+
+def load_journal():
+    """Every record the journal still holds, newest last. Never raises."""
+    try:
+        with open(JOURNAL_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return []
+    return [e for e in data if isinstance(e, dict)] if isinstance(data, list) else []
+
+
+def save_journal(entries):
+    """Replace the journal atomically: a crash mid-write must not destroy the undo record."""
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    tmp = JOURNAL_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(entries, f, indent=2)
+    os.replace(tmp, JOURNAL_FILE)
+
+
+def journal_add(items):
+    """Record what is about to change. Returns the entry id, or None when it was not saved."""
+    if not items:
+        return None
+    now = time.time()
+    entries = [e for e in load_journal()
+               if not e.get("restored") and now - float(e.get("ts") or 0) < JOURNAL_DAYS * 86400]
+    entry = {"id": f"{int(now)}-{random.randint(1000, 9999)}", "ts": now, "app": APP_VERSION,
+             "items": items, "restored": False}
+    try:
+        save_journal((entries + [entry])[-JOURNAL_MAX:])
+    except OSError:
+        return None
+    return entry["id"]
+
+
+def journal_items_done(entry_id, kinds=()):
+    """Drop the items that were put back. Returns the entry with work left, or None."""
+    if not entry_id:
+        return None
+    pending, keep, found = None, [], False
+    for e in load_journal():
+        if e.get("id") != entry_id:
+            keep.append(e)
+            continue
+        found = True
+        left = [i for i in (e.get("items") or []) if i.get("kind") not in kinds]
+        if left:
+            pending = {**e, "items": left}
+            keep.append(pending)
+    if found and kinds:
+        try:
+            save_journal(keep)
+        except OSError:
+            pass                # the offer stays; the next attempt rewrites it
+    return pending
+
+
 def snapshot():
     cpu = psutil.cpu_percent(interval=1)
     return {"free": psutil.virtual_memory().available, "cpu": cpu, "procs": len(psutil.pids())}
@@ -556,9 +622,9 @@ def gpu_names(timeout=1.5, budget=3.2):
 
     wmic is being removed from newer Windows builds, so it is tried first and PowerShell's
     CIM cmdlet is the fallback. The wmic probe is capped at 1.0s and the CIM probe at
-    `timeout` (1.5s by default), each clamped to the remaining budget, so a hung wmic or a
-    slow CIM query cannot hold the caller past a short deadline and the OVERVIEW page's
-    DETECTING... clears fast even when both probes time out.
+    `timeout` (1.5s by default), each clamped to the remaining budget, so this always
+    returns by `budget` plus the probe kill waits and the OVERVIEW page's DETECTING... clears
+    fast even when both probes time out.
     """
     deadline = time.monotonic() + budget
     wmic_cap = 1.0
@@ -605,6 +671,91 @@ def gpu_name():
     if len(base) > room:
         base = base[:room].rstrip(" ()")
     return base + suffix
+
+
+# Windows stores per-app GPU choices by executable path: value name = full .exe path,
+# data "GpuPreference=2;" for high performance or "1;" for power saving. Same setting as
+# Settings > Display > Graphics, under HKCU so no admin, applied on the game's next launch.
+GPUPREF_KEY = r"Software\Microsoft\DirectX\UserGpuPreferences"
+GPU_HIGH, GPU_LOW = "GpuPreference=2;", "GpuPreference=1;"
+
+
+def gpu_pref_target(path):
+    """Absolute path of an existing .exe Windows can key a GPU preference to, or "".
+
+    A shortcut, a folder or a launcher would key the wrong program and then do nothing
+    when the game starts, so anything that is not the game's own .exe is rejected here
+    rather than written and silently ignored.
+    """
+    path = (path or "").strip().strip('"')
+    if not path.lower().endswith(".exe"):
+        return ""
+    try:
+        path = os.path.abspath(path)
+        return path if os.path.isfile(path) else ""
+    except OSError:
+        return ""
+
+
+def _gpu_prefs():
+    """{normcase(path): (stored name, data)} for every app Windows already has a choice for."""
+    out = {}
+    if not winreg:
+        return out
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, GPUPREF_KEY) as k:
+            i = 0
+            while True:
+                try:
+                    name, data, _kind = winreg.EnumValue(k, i)
+                except OSError:
+                    break
+                i += 1
+                out[os.path.normcase(str(name))] = (str(name), str(data))
+    except OSError:
+        pass                    # no key yet means nothing has been chosen on this PC
+    return out
+
+
+def gpu_pref_get(exe):
+    """What Windows will do with this exe: "high", "low", or None for let-Windows-decide."""
+    target = gpu_pref_target(exe)
+    if not target:
+        return None
+    hit = _gpu_prefs().get(os.path.normcase(target))
+    if not hit:
+        return None
+    for part in hit[1].split(";"):
+        name, _sep, value = part.partition("=")
+        if name.strip().lower() == "gpupreference":
+            return {"2": "high", "1": "low"}.get(value.strip())
+    return None
+
+
+def gpu_pref_set(exe, mode):
+    """Point one exe at the high-performance GPU ("high") or delete its choice (None).
+
+    True only when reading the value back agrees with what was asked for, so a denied
+    write is reported as a failure instead of as done. The stored name is reused when
+    Windows already has one for this path, otherwise a differently-cased duplicate would
+    show up as a second entry in Settings > Display > Graphics.
+    """
+    target = gpu_pref_target(exe)
+    if not target or not winreg:
+        return False
+    stored = _gpu_prefs().get(os.path.normcase(target))
+    name = stored[0] if stored else target
+    try:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, GPUPREF_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            if mode is None:
+                if stored:
+                    winreg.DeleteValue(k, name)
+            else:
+                winreg.SetValueEx(k, name, 0, winreg.REG_SZ,
+                                  GPU_HIGH if mode == "high" else GPU_LOW)
+    except OSError:
+        return False
+    return gpu_pref_get(target) == mode
 
 
 PROCESS_QUERY_LIMITED = 0x1000
@@ -930,6 +1081,69 @@ LICENSE_FILE = os.path.join(CONFIG_DIR, "license.json")
 DEV_FILE = os.path.join(CONFIG_DIR, "dev.json")
 GUMROAD_VERIFY = "https://api.gumroad.com/v2/licenses/verify"
 GUMROAD_SALES = "https://api.gumroad.com/v2/sales"
+TRIAL_KEY = r"Software\SpaceFlex"     # HKCU key holding the trial clock's anchors
+
+
+def _epoch(value):
+    """A plausible unix timestamp, or None for junk in a hand-edited file or registry value."""
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 1000000000 else None      # anything before 2001 is junk
+
+
+def read_trial_anchor():
+    """(start, seen) epoch seconds from HKCU, or (None, None) when nothing is stored."""
+    if winreg is None:
+        return None, None
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, TRIAL_KEY) as k:
+            return (int(winreg.QueryValueEx(k, "start")[0]),
+                    int(winreg.QueryValueEx(k, "seen")[0]))
+    except (OSError, ValueError):
+        return None, None
+
+
+def write_trial_anchor(start, seen):
+    if winreg is None:
+        return
+    try:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, TRIAL_KEY, 0,
+                                winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, "start", 0, winreg.REG_DWORD, int(start))
+            winreg.SetValueEx(k, "seen", 0, winreg.REG_DWORD, int(seen))
+    except (OSError, ValueError):
+        pass            # a locked-down machine keeps settings.json as its only anchor
+
+
+def trial_anchor(settings):
+    """Earliest install date we can prove, and the latest date this PC has ever seen.
+
+    Both anchors are consulted so deleting settings.json cannot restart the trial, and the
+    newest timestamp is remembered so winding the clock back cannot add days. Clearing the
+    settings file *and* HKCU\\Software\\SpaceFlex still starts a fresh trial - there is no
+    server to ask, so that is the floor.
+    """
+    now = int(time.time())
+    reg_start, reg_seen = read_trial_anchor()
+    starts = [v for v in (_epoch(reg_start), _epoch(settings.get("first_run"))) if v]
+    start = min(starts) if starts else now
+    seen = max(now, start)
+    # a "latest seen" more than 400 days ahead is corrupt, not a rollback worth honouring
+    seen_reg = _epoch(reg_seen)
+    if seen_reg and start <= seen_reg <= now + 400 * 86400:
+        seen = max(seen, seen_reg)
+    if settings.get("first_run") != start:
+        settings["first_run"] = start
+        try:
+            save_settings(settings)
+        except OSError:
+            pass
+    if (reg_start, reg_seen) != (start, seen):
+        write_trial_anchor(start, seen)
+    return start, seen
+
 
 # ------------------------------------------------------------ updates
 # Point ONE of these at where you publish builds, then the app updates itself from then on.
@@ -1345,15 +1559,18 @@ class App(ctk.CTk):
         self.prev_plan = None
         self.prev_game_mode = None
         self._gm_saved = False
+        self.journal_id = None
+        self.undo_entry = None
+        self._journal_failed = False
+        # ACTIVATE and RESTORE both run in workers and share this lock, so neither can
+        # write the power plan or Game Mode while the other is mid-write. The Tk thread
+        # never takes it - that was what froze RESTORE during a boost.
+        self._boost_gen = 0
+        self._boost_lock = threading.Lock()
         self.bench_cells = []
         self._closing = False
         self.settings = load_settings()
-        if "first_run" not in self.settings:
-            self.settings["first_run"] = time.time()
-            try:
-                save_settings(self.settings)
-            except OSError:
-                pass
+        self.trial_start, self.trial_seen = trial_anchor(self.settings)
         self.lic = load_license()
         self.access = self.compute_access()
         self._upd_busy = False
@@ -1415,10 +1632,14 @@ class App(ctk.CTk):
         self.upd_lbl = ctk.CTkLabel(bar, text="", font=MONO_S, text_color=ACCENT, cursor="hand2")
         self.upd_lbl.pack(side="right", padx=(0, 10))
         self.upd_lbl.bind("<Button-1>", lambda e: self.install_update())
+        self.undo_lbl = ctk.CTkLabel(bar, text="", font=MONO_S, text_color=ACCENT, cursor="hand2")
+        self.undo_lbl.pack(side="right", padx=(0, 10))
+        self.undo_lbl.bind("<Button-1>", lambda e: self.undo_last_session())
         self.clock = ctk.CTkLabel(bar, text="", font=MONO_S, text_color=ACCENT)
         self.clock.pack(side="right", padx=14)
 
         self.show("OVERVIEW")
+        self.after(1200, self.check_pending_undo)
         self.after(400, self.tick)
         self.after(500, self.pulse)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -1751,34 +1972,124 @@ class App(ctk.CTk):
         self.start_boost(self.sw_plan.get(), self.sw_gm.get(), close)
 
     def restore(self):
-        """Undo exactly what ACTIVATE changed - nothing more, and no stale values."""
-        done, failed = [], []
-        if self.prev_plan:
-            if powercfg("/setactive", self.prev_plan).returncode == 0:
-                done.append("POWER PLAN")
-            else:
-                failed.append("POWER PLAN")
-            self.prev_plan = None
-        if self._gm_saved:
-            # prev_game_mode may be None (never configured) - that deletes the value
-            if set_windows_game_mode(self.prev_game_mode):
-                done.append("GAME MODE")
-            else:
-                failed.append("GAME MODE")
-            self._gm_saved, self.prev_game_mode = False, None
+        """Undo exactly what ACTIVATE changed - nothing more, no stale values, no freeze.
+
+        The undo runs in a worker: taking the boost lock on this thread would park the UI
+        for as long as an in-flight ACTIVATE sits inside powercfg.
+        """
+        # checked before the generation bump: a second click has nothing left to undo, and
+        # bumping here would cancel the undo the first click already started
+        if not (self.prev_plan or self._gm_saved):
+            self.game_status.configure(text="NOTHING TO RESTORE")
+            self.refresh_game_state()
+            return
+        undo = {"plan": self.prev_plan, "gm": self._gm_saved, "gm_val": self.prev_game_mode}
+        entry_id = self.journal_id
+        self.prev_plan, self._gm_saved, self.prev_game_mode, self.journal_id = (
+            None, False, None, None)
+        self._boost_gen += 1        # stop an ACTIVATE that is still applying these tweaks
+        self.game_status.configure(text="RESTORING...")
+        threading.Thread(target=self._restore_worker,
+                         args=(self._boost_gen, undo, entry_id), daemon=True).start()
+
+    def _restore_worker(self, gen, undo, entry_id=None):
+        # the lock now only ever serialises two workers, so a RESTORE during ACTIVATE waits
+        # here instead of freezing the window; powercfg and winreg stay off the Tk thread
+        done, failed, broke = [], [], False
+        try:
+            with self._boost_lock:
+                if gen != self._boost_gen:      # a newer ACTIVATE owns the state now
+                    return
+                if undo["plan"]:
+                    ok = powercfg("/setactive", undo["plan"]).returncode == 0
+                    (done if ok else failed).append("POWER PLAN")
+                if undo["gm"]:
+                    # prev_game_mode may be None (never configured) - that deletes the value
+                    ok = set_windows_game_mode(undo["gm_val"])
+                    (done if ok else failed).append("GAME MODE")
+        except Exception:
+            broke = True
         parts = [f"RESTORED {x}" for x in done] + [f"COULD NOT RESTORE {x}" for x in failed]
-        self.game_status.configure(text="   |   ".join(parts) or "NOTHING TO RESTORE")
-        self.refresh_game_state()
+        if broke:
+            parts.append("RESTORE STOPPED PART WAY")
+        text = "   |   ".join(parts) or "NOTHING TO RESTORE"
+        kinds = {"POWER PLAN": "power_plan", "GAME MODE": "game_mode"}
+        # only the items that actually went back leave the record; the rest stay on offer
+        left = journal_items_done(entry_id, {kinds[k] for k in done}) if entry_id else None
+        self.safe_after(lambda: self.notify(text))
+        self.safe_after(lambda: self.undo_badge(left))
+        self.safe_after(self.refresh_game_state)
+
+    # ---- undo of a change an earlier session left applied
+    def check_pending_undo(self):
+        """Offer to undo what a session that never got to RESTORE left behind."""
+        self.background_scan("undo", self._pending_undo_scan, self._pending_undo_done)
+
+    @staticmethod
+    def _pending_undo_scan():
+        entries = [e for e in load_journal() if not e.get("restored")]
+        if not entries:
+            return None
+        # live state is read off the Tk thread: powercfg and winreg do not belong on it
+        return entries[-1], active_power_plan()[0], game_mode_state()
+
+    def _pending_undo_done(self, result):
+        if not result:
+            return
+        entry, plan, gm = result
+        left = []
+        for item in entry.get("items") or []:
+            if item.get("kind") == "power_plan" and plan and plan != item.get("was"):
+                left.append("power_plan")
+            elif item.get("kind") == "game_mode" and gm != item.get("was"):
+                left.append("game_mode")
+        if not left:
+            # already back where it started, so stop offering and forget the record
+            journal_items_done(entry.get("id"), {"power_plan", "game_mode"})
+            self.undo_badge(None)
+            return
+        self.undo_badge(entry)
+        self.undo_lbl.configure(text="LAST SESSION LEFT TWEAKS ON - CLICK TO UNDO")
+
+    def undo_last_session(self):
+        entry = self.undo_entry
+        if not entry:
+            return
+        undo = {"plan": None, "gm": False, "gm_val": None}
+        for item in entry.get("items") or []:
+            if item.get("kind") == "power_plan":
+                undo["plan"] = item.get("was")
+            elif item.get("kind") == "game_mode":
+                undo["gm"], undo["gm_val"] = True, item.get("was")
+        self.undo_lbl.configure(text="RESTORING...", text_color=MUTED)
+        self._boost_gen += 1        # nothing in flight may write over this restore
+        threading.Thread(target=self._restore_worker,
+                         args=(self._boost_gen, undo, entry.get("id")), daemon=True).start()
+
+    def undo_badge(self, entry):
+        """Point the bottom-bar offer at a pending entry, or clear it when nothing is left."""
+        self.undo_entry = entry
+        self.undo_lbl.configure(text=("UNDO INCOMPLETE - CLICK TO RETRY" if entry else ""),
+                                text_color=ACCENT)
 
     def refresh_game_state(self):
-        """Point the toggles at what Windows is actually doing right now."""
+        """Point the toggles at what Windows is actually doing, without blocking the UI."""
         if not hasattr(self, "sw_plan"):
             return
-        guid, name = active_power_plan()
-        # a duplicated High Performance scheme keeps its own GUID but the same name
-        high = bool(guid) and (guid.lower() == HIGH_PERF or "high performance" in name.lower())
-        self.sw_plan.set_state(high)
-        self.sw_gm.set_state(bool(game_mode_state()))
+
+        def work():
+            return active_power_plan(), bool(game_mode_state())
+
+        def done(result):
+            if not result or not hasattr(self, "sw_plan"):
+                return
+            (guid, name), gm = result
+            # a duplicated High Performance scheme keeps its own GUID but the same name
+            high = bool(guid) and (guid.lower() == HIGH_PERF or "high performance" in name.lower())
+            self.sw_plan.set_state(high)
+            self.sw_gm.set_state(gm)
+
+        self.background_scan("gamestate", work, done)
 
     def boost(self):
         name = self.game_menu.get()
@@ -1851,22 +2162,35 @@ class App(ctk.CTk):
         for lbl in (self.game_status, self.pf_status):
             lbl.configure(text=text)
 
-    def start_boost(self, plan, gm, close, launch=None, proc=None):
+    def start_boost(self, plan, gm, close, launch=None, proc=None, gpu=None):
         # record what ACTIVATE is about to change while we are still on the main thread,
         # so RESTORE always has something to put back even while the worker is running
+        items = []
         if plan and not self.prev_plan:
             self.prev_plan = active_power_plan()[0] or None
+            if self.prev_plan:
+                items.append({"kind": "power_plan", "was": self.prev_plan})
         if gm and not self._gm_saved:
             self.prev_game_mode = game_mode_state()
             self._gm_saved = True
-        threading.Thread(target=self._boost_worker, args=(plan, gm, close, launch, proc),
+            items.append({"kind": "game_mode", "was": self.prev_game_mode, "to": True})
+        self._journal_failed = False
+        if items:
+            # saved before the worker starts, so a crash mid-boost still leaves a record;
+            # a failed write only costs that record, so it never blocks the activation
+            self.journal_id = journal_add(items)
+            self._journal_failed = self.journal_id is None
+        self._boost_gen += 1                # supersede any boost still on the move
+        gen = self._boost_gen
+        threading.Thread(target=self._boost_worker,
+                         args=(gen, plan, gm, close, launch, proc, gpu),
                          daemon=True).start()
 
-    def _boost_worker(self, plan, gm, close, launch, proc):
+    def _boost_worker(self, gen, plan, gm, close, launch, proc, gpu):
         # powercfg, winreg and os.startfile can fail on a locked-down machine; anything
         # escaping here would leave the status stuck on MEASURING... with no report
         try:
-            self._boost(plan, gm, close, launch, proc)
+            self._boost(gen, plan, gm, close, launch, proc, gpu)
         except Exception:
             self.safe_after(lambda: self.notify(
                 "BOOST FAILED PART WAY - SOME TWEAKS MAY NOT BE APPLIED"))
@@ -1874,29 +2198,53 @@ class App(ctk.CTk):
             self.safe_after(self.refresh_apps)
             self.safe_after(self.refresh_game_state)
 
-    def _boost(self, plan, gm, close, launch, proc):
+    def _boost(self, gen, plan, gm, close, launch, proc, gpu):
+        def live():
+            # RESTORE bumps the generation, so an in-flight boost stops before its next step
+            return gen == self._boost_gen
+
         before = snapshot()
         msgs = []
-        if plan:
-            msgs.append("POWER PLAN OK" if set_high_performance() else "POWER PLAN UNCHANGED")
-        if gm:
-            msgs.append("GAME MODE ON" if set_windows_game_mode(True) else "GAME MODE FAILED")
+        with self._boost_lock:              # checked and written as one step against RESTORE
+            if not live():
+                return
+            if plan:
+                msgs.append("POWER PLAN OK" if set_high_performance() else "POWER PLAN UNCHANGED")
+            if gm:
+                msgs.append("GAME MODE ON" if set_windows_game_mode(True) else "GAME MODE FAILED")
+        if not live():
+            return
+        if gpu:
+            # persistent Windows preference - RESTORE never undoes it, so it stays outside
+            # the lock RESTORE waits on, but only while this boost is still the current one
+            target = gpu_pref_target(gpu)
+            if not target:
+                msgs.append("GPU PREFERENCE NEEDS THE GAME .EXE")
+            else:
+                msgs.append("GPU HIGH PERFORMANCE" if gpu_pref_set(target, "high")
+                            else "GPU PREFERENCE FAILED")
         closed = close_processes(set(close))
         if closed:
             msgs.append(f"{closed} PROCESSES CLOSED")
         time.sleep(3)
+        if not live():
+            return
         after = snapshot()                      # measured before the game starts, so it is a fair comparison
         self.safe_after(lambda: self.show_bench(before, after))
-        if launch:
+        if launch and live():
             try:
                 os.startfile(launch)
                 msgs.append("GAME LAUNCHED")
             except Exception:
                 msgs.append("LAUNCH FAILED")
         text = "  ".join(msgs) or "NOTHING SELECTED"
+        if self._journal_failed:
+            text += "   |   UNDO NOT SAVED"
         self.safe_after(lambda: self.notify(text))
-        if proc:
+        if proc and live():
             for _ in range(45):                 # wait up to ~90 s for the game to appear
+                if not live():
+                    break
                 if set_priority(proc):
                     done = text + f"  {proc.upper()} -> HIGH PRIORITY"
                     self.safe_after(lambda: self.notify(done))
@@ -1940,6 +2288,12 @@ class App(ctk.CTk):
         self.pf_plan = self._toggle_row(p, "High Performance power plan")
         self.pf_gm = self._toggle_row(p, "Windows Game Mode")
         self.pf_boost = self._toggle_row(p, "Set game to high CPU priority")
+        self.pf_gpu = self._toggle_row(p, "High performance GPU (game .exe only)", on=False)
+        self.pf_gpu.on_flip = self.set_profile_gpu
+        ctk.CTkLabel(p, text="THE GPU SETTING IS A WINDOWS GRAPHICS PREFERENCE - IT STAYS SET "
+                             "UNTIL YOU TURN IT OFF, AND OFF MEANS LET WINDOWS DECIDE",
+                     font=MONO_S, text_color=MUTED, wraplength=740, justify="left").pack(
+            anchor="w", padx=14, pady=(0, 8))
         ctk.CTkLabel(p, text="CLOSE THESE APPS ON LAUNCH", font=MONO_S, text_color=MUTED).pack(
             anchor="w", padx=14, pady=(4, 4))
         grid = ctk.CTkScrollableFrame(p, height=150, fg_color="transparent", corner_radius=0,
@@ -1974,14 +2328,65 @@ class App(ctk.CTk):
             if not self.pf_proc.get().strip() and path.lower().endswith(".exe"):
                 self.pf_proc.insert(0, os.path.basename(path))
 
+    def set_profile_gpu(self, state):
+        """Write or clear the Windows GPU preference for the .exe in the LAUNCH box.
+
+        Windows keys this by executable path, so the box has to hold the game itself, not a
+        shortcut and not a launcher. The write runs on a worker and the toggle is put back
+        where it was when the change cannot be confirmed.
+        """
+        path = gpu_pref_target(self.pf_path.get())
+        if state:
+            if not path:
+                self.pf_gpu.set_state(False)
+                messagebox.showinfo(
+                    APP_NAME, "Put the game's .exe in LAUNCH first.\n\nWindows keys the GPU "
+                              "preference by executable path, so a shortcut or a launcher "
+                              "would not apply to the game.")
+                return
+            if not messagebox.askyesno(
+                    APP_NAME, "Run this game on the high-performance GPU?\n\n" + path +
+                              "\n\nThis is a Windows graphics setting. It stays set and applies "
+                              "the next time the game starts."):
+                self.pf_gpu.set_state(False)
+                return
+        elif not path:
+            self.pf_gpu.set_state(False)
+            self.pf_status.configure(text="PICK THE GAME'S .EXE TO CLEAR ITS GPU PREFERENCE",
+                                     text_color=MUTED)
+            return
+        mode = "high" if state else None
+        self.pf_status.configure(text="CHANGING GPU SETTING...", text_color=MUTED)
+        threading.Thread(target=self._gpu_pref_worker, args=(path, mode), daemon=True).start()
+
+    def _gpu_pref_worker(self, path, mode):
+        self.safe_after(lambda: self._gpu_pref_done(gpu_pref_set(path, mode), mode))
+
+    def _gpu_pref_done(self, ok, mode):
+        if not ok:
+            # a failed clear leaves the game on its old choice, so show that instead
+            self.pf_gpu.set_state(mode is None)
+            self.pf_status.configure(text="COULD NOT CHANGE THE GPU PREFERENCE", text_color=ALERT)
+            return
+        self.pf_status.configure(
+            text=("GPU HIGH PERFORMANCE - APPLIES NEXT LAUNCH" if mode else
+                  "GPU SETTING CLEARED - WINDOWS DECIDES"), text_color=ACCENT)
+
     def save_profile(self):
         name, proc = self.pf_name.get().strip(), self.pf_proc.get().strip()
         if not name or not proc:
             messagebox.showinfo(APP_NAME, "A profile needs a name and a game process name.")
             return
-        self.profiles.append({"name": name, "process": proc, "path": self.pf_path.get().strip(),
+        path = self.pf_path.get().strip()
+        gpu = self.pf_gpu.get()
+        if gpu and not gpu_pref_target(path):
+            gpu = False
+            self.pf_gpu.set_state(False)
+            messagebox.showinfo(APP_NAME, "The GPU preference needs the game's .exe in LAUNCH, "
+                                          "so this profile was saved without it.")
+        self.profiles.append({"name": name, "process": proc, "path": path,
                               "plan": self.pf_plan.get(), "gamemode": self.pf_gm.get(),
-                              "boost": self.pf_boost.get(),
+                              "boost": self.pf_boost.get(), "gpu": gpu,
                               "close": [n for cb, names in self.pf_close.values()
                                         if cb.get() for n in names]})
         save_profiles(self.profiles)
@@ -2000,6 +2405,8 @@ class App(ctk.CTk):
             r.pack(fill="x", pady=4)
             ctk.CTkLabel(r, text=pf["name"].upper(), font=MONO_B, text_color=TEXT).pack(side="left")
             ctk.CTkLabel(r, text=f"   {pf['process']}", font=MONO_S, text_color=MUTED).pack(side="left")
+            if pf.get("gpu"):
+                ctk.CTkLabel(r, text="   GPU HIGH", font=MONO_S, text_color=ACCENT).pack(side="left")
             button(r, "DELETE", width=80, command=lambda i=i: self.delete_profile(i)).pack(side="right")
             button(r, "LAUNCH", primary=True, width=90,
                    command=lambda pf=pf: self.launch_profile(pf)).pack(side="right", padx=8)
@@ -2015,7 +2422,8 @@ class App(ctk.CTk):
             return
         self.notify("MEASURING...")
         self.start_boost(pf["plan"], pf["gamemode"], pf["close"], pf.get("path") or None,
-                         pf["process"] if pf["boost"] else None)
+                         pf["process"] if pf["boost"] else None,
+                         pf.get("path") if pf.get("gpu") else None)
 
     # ---- network
     def pg_network(self, fr):
@@ -2312,10 +2720,9 @@ class App(ctk.CTk):
         return "trial" if self.trial_days_left() > 0 else "expired"
 
     def trial_days_left(self):
-        first = float(self.settings.get("first_run") or time.time())
-        if first > time.time():          # clock rolled back - don't hand out free days
-            first = self.settings["first_run"] = time.time()
-        used = (time.time() - first) / 86400
+        # the anchors are written once at launch, so no registry work happens on this path
+        now = max(int(time.time()), self.trial_seen)    # a wound-back clock adds no days
+        used = max(0.0, (now - self.trial_start) / 86400)
         return max(0, int(math.ceil(LICENSE_CONFIG["trial_days"] - used)))
 
     def access_label(self):
