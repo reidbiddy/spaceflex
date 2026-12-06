@@ -529,9 +529,9 @@ def journal_add(items):
         return None
     now = time.time()
     entries = [e for e in load_journal()
-               if not e.get("restored") and now - float(e.get("ts") or 0) < JOURNAL_DAYS * 86400]
+               if now - float(e.get("ts") or 0) < JOURNAL_DAYS * 86400]
     entry = {"id": f"{int(now)}-{random.randint(1000, 9999)}", "ts": now, "app": APP_VERSION,
-             "items": items, "restored": False}
+             "items": items}
     try:
         save_journal((entries + [entry])[-JOURNAL_MAX:])
     except OSError:
@@ -543,17 +543,20 @@ def journal_items_done(entry_id, kinds=()):
     """Drop the items that were put back. Returns the entry with work left, or None."""
     if not entry_id:
         return None
-    pending, keep, found = None, [], False
+    pending, keep, changed = None, [], False
     for e in load_journal():
         if e.get("id") != entry_id:
             keep.append(e)
             continue
-        found = True
-        left = [i for i in (e.get("items") or []) if i.get("kind") not in kinds]
+        items = e.get("items") or []
+        left = [i for i in items if i.get("kind") not in kinds]
         if left:
             pending = {**e, "items": left}
             keep.append(pending)
-    if found and kinds:
+            changed = changed or len(left) != len(items)
+        else:
+            changed = True             # fully undone - the record goes
+    if changed:
         try:
             save_journal(keep)
         except OSError:
@@ -774,7 +777,7 @@ def gpu_name():
 # data "GpuPreference=2;" for high performance or "1;" for power saving. Same setting as
 # Settings > Display > Graphics, under HKCU so no admin, applied on the game's next launch.
 GPUPREF_KEY = r"Software\Microsoft\DirectX\UserGpuPreferences"
-GPU_HIGH, GPU_LOW = "GpuPreference=2;", "GpuPreference=1;"
+GPU_HIGH = "GpuPreference=2;"
 
 
 def gpu_pref_target(path):
@@ -814,28 +817,28 @@ def _gpu_prefs():
     return out
 
 
-def gpu_pref_get(exe):
-    """What Windows will do with this exe: "high", "low", or None for let-Windows-decide."""
+def gpu_pref_is_high(exe):
+    """True when Windows is set to run this exe on the high-performance GPU."""
     target = gpu_pref_target(exe)
     if not target:
-        return None
+        return False
     hit = _gpu_prefs().get(os.path.normcase(target))
     if not hit:
-        return None
+        return False
     for part in hit[1].split(";"):
         name, _sep, value = part.partition("=")
         if name.strip().lower() == "gpupreference":
-            return {"2": "high", "1": "low"}.get(value.strip())
-    return None
+            return value.strip() == "2"
+    return False
 
 
-def gpu_pref_set(exe, mode):
-    """Point one exe at the high-performance GPU ("high") or delete its choice (None).
+def gpu_pref_set(exe, on):
+    """Turn Windows' high-performance GPU choice for one exe on, or delete it.
 
     True only when reading the value back agrees with what was asked for, so a denied
-    write is reported as a failure instead of as done. The stored name is reused when
-    Windows already has one for this path, otherwise a differently-cased duplicate would
-    show up as a second entry in Settings > Display > Graphics.
+    write is reported as a failure instead of as done. Windows' own spelling of the path
+    is reused when it already has one, otherwise a differently-cased duplicate would show
+    up as a second entry in Settings > Display > Graphics.
     """
     target = gpu_pref_target(exe)
     if not target or not winreg:
@@ -844,15 +847,13 @@ def gpu_pref_set(exe, mode):
     name = stored[0] if stored else target
     try:
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, GPUPREF_KEY, 0, winreg.KEY_SET_VALUE) as k:
-            if mode is None:
-                if stored:
-                    winreg.DeleteValue(k, name)
-            else:
-                winreg.SetValueEx(k, name, 0, winreg.REG_SZ,
-                                  GPU_HIGH if mode == "high" else GPU_LOW)
+            if on:
+                winreg.SetValueEx(k, name, 0, winreg.REG_SZ, GPU_HIGH)
+            elif stored:
+                winreg.DeleteValue(k, name)
     except OSError:
         return False
-    return gpu_pref_get(target) == mode
+    return gpu_pref_is_high(target) == bool(on)
 
 
 PROCESS_QUERY_LIMITED = 0x1000
@@ -1832,6 +1833,8 @@ class App(ctk.CTk):
             self.refresh_background()
         if name == "GAME MODE" and hasattr(self, "sw_plan"):
             self.after(10, self.refresh_game_state)
+        if name == "PROFILES" and hasattr(self, "pf_list"):
+            self.after(10, self.refresh_gpu_badges)
 
     def head(self, fr, title, sub):
         ctk.CTkLabel(fr, text=title, font=("Consolas", 22, "bold"), text_color=TEXT).pack(
@@ -2123,7 +2126,7 @@ class App(ctk.CTk):
 
     @staticmethod
     def _pending_undo_scan():
-        entries = [e for e in load_journal() if not e.get("restored")]
+        entries = load_journal()
         if not entries:
             return None
         # live state is read off the Tk thread: powercfg and winreg do not belong on it
@@ -2133,19 +2136,15 @@ class App(ctk.CTk):
         if not result:
             return
         entry, plan, gm = result
-        left = []
-        for item in entry.get("items") or []:
-            if item.get("kind") == "power_plan" and plan and plan != item.get("was"):
-                left.append("power_plan")
-            elif item.get("kind") == "game_mode" and gm != item.get("was"):
-                left.append("game_mode")
-        if not left:
+        still = any((i.get("kind") == "power_plan" and plan and plan != i.get("was")) or
+                    (i.get("kind") == "game_mode" and gm != i.get("was"))
+                    for i in entry.get("items") or [])
+        if not still:
             # already back where it started, so stop offering and forget the record
             journal_items_done(entry.get("id"), {"power_plan", "game_mode"})
             self.undo_badge(None)
             return
-        self.undo_badge(entry)
-        self.undo_lbl.configure(text="LAST SESSION LEFT TWEAKS ON - CLICK TO UNDO")
+        self.undo_badge(entry, "LAST SESSION LEFT TWEAKS ON - CLICK TO UNDO")
 
     def undo_last_session(self):
         entry = self.undo_entry
@@ -2162,11 +2161,10 @@ class App(ctk.CTk):
         threading.Thread(target=self._restore_worker,
                          args=(self._boost_gen, undo, entry.get("id")), daemon=True).start()
 
-    def undo_badge(self, entry):
+    def undo_badge(self, entry, text="UNDO INCOMPLETE - CLICK TO RETRY"):
         """Point the bottom-bar offer at a pending entry, or clear it when nothing is left."""
         self.undo_entry = entry
-        self.undo_lbl.configure(text=("UNDO INCOMPLETE - CLICK TO RETRY" if entry else ""),
-                                text_color=ACCENT)
+        self.undo_lbl.configure(text=text if entry else "", text_color=ACCENT)
 
     def refresh_game_state(self):
         """Point the toggles at what Windows is actually doing, without blocking the UI."""
@@ -2309,14 +2307,10 @@ class App(ctk.CTk):
         if not live():
             return
         if gpu:
-            # persistent Windows preference - RESTORE never undoes it, so it stays outside
-            # the lock RESTORE waits on, but only while this boost is still the current one
-            target = gpu_pref_target(gpu)
-            if not target:
-                msgs.append("GPU PREFERENCE NEEDS THE GAME .EXE")
-            else:
-                msgs.append("GPU HIGH PERFORMANCE" if gpu_pref_set(target, "high")
-                            else "GPU PREFERENCE FAILED")
+            # persistent Windows setting that RESTORE never undoes, so it stays outside the
+            # lock - but only while this boost is still the current one
+            msgs.append("GPU HIGH PERFORMANCE" if gpu_pref_set(gpu, True)
+                        else "GPU PREFERENCE FAILED")
         closed = close_processes(set(close))
         if closed:
             msgs.append(f"{closed} PROCESSES CLOSED")
@@ -2430,40 +2424,33 @@ class App(ctk.CTk):
         where it was when the change cannot be confirmed.
         """
         path = gpu_pref_target(self.pf_path.get())
-        if state:
-            if not path:
-                self.pf_gpu.set_state(False)
+        if not path:
+            self.pf_gpu.set_state(False)        # nothing to point the setting at
+            if state:
                 messagebox.showinfo(
                     APP_NAME, "Put the game's .exe in LAUNCH first.\n\nWindows keys the GPU "
                               "preference by executable path, so a shortcut or a launcher "
                               "would not apply to the game.")
-                return
-            if not messagebox.askyesno(
-                    APP_NAME, "Run this game on the high-performance GPU?\n\n" + path +
-                              "\n\nThis is a Windows graphics setting. It stays set and applies "
-                              "the next time the game starts."):
-                self.pf_gpu.set_state(False)
-                return
-        elif not path:
-            self.pf_gpu.set_state(False)
-            self.pf_status.configure(text="PICK THE GAME'S .EXE TO CLEAR ITS GPU PREFERENCE",
-                                     text_color=MUTED)
             return
-        mode = "high" if state else None
+        if state and not messagebox.askyesno(
+                APP_NAME, "Run this game on the high-performance GPU?\n\n" + path +
+                          "\n\nThis is a Windows graphics setting. It stays set and applies "
+                          "the next time the game starts."):
+            self.pf_gpu.set_state(False)
+            return
         self.pf_status.configure(text="CHANGING GPU SETTING...", text_color=MUTED)
-        threading.Thread(target=self._gpu_pref_worker, args=(path, mode), daemon=True).start()
+        threading.Thread(target=self._gpu_pref_worker, args=(path, state), daemon=True).start()
 
-    def _gpu_pref_worker(self, path, mode):
-        self.safe_after(lambda: self._gpu_pref_done(gpu_pref_set(path, mode), mode))
+    def _gpu_pref_worker(self, path, on):
+        self.safe_after(lambda: self._gpu_pref_done(gpu_pref_set(path, on), on))
 
-    def _gpu_pref_done(self, ok, mode):
+    def _gpu_pref_done(self, ok, on):
         if not ok:
-            # a failed clear leaves the game on its old choice, so show that instead
-            self.pf_gpu.set_state(mode is None)
+            self.pf_gpu.set_state(not on)   # the setting did not change, so neither does the switch
             self.pf_status.configure(text="COULD NOT CHANGE THE GPU PREFERENCE", text_color=ALERT)
             return
         self.pf_status.configure(
-            text=("GPU HIGH PERFORMANCE - APPLIES NEXT LAUNCH" if mode else
+            text=("GPU HIGH PERFORMANCE - APPLIES NEXT LAUNCH" if on else
                   "GPU SETTING CLEARED - WINDOWS DECIDES"), text_color=ACCENT)
 
     def save_profile(self):
@@ -2491,6 +2478,7 @@ class App(ctk.CTk):
     def render_profiles(self):
         for w in self.pf_list.winfo_children():
             w.destroy()
+        self.pf_gpu_badge = {}
         if not self.profiles:
             ctk.CTkLabel(self.pf_list, text="NO PROFILES YET - CREATE ONE BELOW",
                          font=MONO_S, text_color=MUTED).pack(anchor="w", pady=8)
@@ -2500,10 +2488,34 @@ class App(ctk.CTk):
             ctk.CTkLabel(r, text=pf["name"].upper(), font=MONO_B, text_color=TEXT).pack(side="left")
             ctk.CTkLabel(r, text=f"   {pf['process']}", font=MONO_S, text_color=MUTED).pack(side="left")
             if pf.get("gpu"):
-                ctk.CTkLabel(r, text="   GPU HIGH", font=MONO_S, text_color=ACCENT).pack(side="left")
+                lbl = ctk.CTkLabel(r, text="   GPU ...", font=MONO_S, text_color=MUTED)
+                lbl.pack(side="left")
+                self.pf_gpu_badge[i] = lbl
             button(r, "DELETE", width=80, command=lambda i=i: self.delete_profile(i)).pack(side="right")
             button(r, "LAUNCH", primary=True, width=90,
                    command=lambda pf=pf: self.launch_profile(pf)).pack(side="right", padx=8)
+        # the rows exist before the window's loop owns the queue, so read the values from there
+        self.after(0, self.refresh_gpu_badges)
+
+    def refresh_gpu_badges(self):
+        """Show what Windows actually holds for each profile, read off the Tk thread.
+
+        The saved flag only records what the profile asked for. Clearing the preference in
+        Windows Settings > Display > Graphics leaves that flag behind, so a badge drawn from
+        it would keep claiming HIGH after Windows stopped doing it.
+        """
+        if not getattr(self, "pf_gpu_badge", None):
+            return
+        todo = [(i, pf.get("path")) for i, pf in enumerate(self.profiles) if pf.get("gpu")]
+        self.background_scan("gpupref", lambda: [(i, gpu_pref_is_high(p)) for i, p in todo],
+                             self._gpu_badges_done)
+
+    def _gpu_badges_done(self, result):
+        for i, lbl in self.pf_gpu_badge.items():
+            high = dict(result or []).get(i)        # None = the read failed, so claim nothing
+            lbl.configure(text=("   GPU ?" if high is None else
+                                "   GPU HIGH" if high else "   GPU NOT SET"),
+                          text_color=ACCENT if high else MUTED)
 
     def delete_profile(self, i):
         self.profiles.pop(i)
