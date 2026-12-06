@@ -40,7 +40,7 @@ except ImportError:
     winreg = None
 
 APP_NAME = "SpaceFlex"
-APP_VERSION = "2.9.2"
+APP_VERSION = "2.9.3"
 
 BG, PANEL, BORDER = "#0a0c0f", "#11141a", "#242a33"
 TEXT, MUTED, ACCENT, ALERT = "#d9dde3", "#69727f", "#ff7a1a", "#ff3b3b"
