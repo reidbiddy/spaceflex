@@ -560,21 +560,62 @@ PROCESS_QUERY_LIMITED = 0x1000
 PROCESS_SET_QUOTA = 0x0100
 
 
+class PMC(ctypes.Structure):
+    _fields_ = [("cb", ctypes.c_ulong),
+                ("PageFaultCount", ctypes.c_ulong),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t)]
+
+
+def working_set(psapi, handle):
+    """Bytes resident in a process right now, or None when it cannot be read."""
+    try:
+        counters = PMC()
+        counters.cb = ctypes.sizeof(counters)
+        if psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            return int(counters.WorkingSetSize)
+    except Exception:
+        pass
+    return None
+
+
 def trim_ram():
-    before = psutil.virtual_memory().available
-    trimmed = 0
+    """Ask the kernel to trim each process's working set, and measure what that released.
+
+    Returns (processes trimmed, bytes released). The byte count is the sum of the
+    per-process working-set reductions measured around EmptyWorkingSet. It used to be the
+    change in system-wide available memory, which also moves on its own with everything
+    else running on the machine - so it was never the amount this function trimmed.
+    """
+    trimmed, released = 0, 0
     kernel32, psapi = ctypes.windll.kernel32, ctypes.windll.psapi
     for p in psutil.process_iter(["pid"]):
-        h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED | PROCESS_SET_QUOTA, False, p.info["pid"])
-        if h:
-            try:
-                if psapi.EmptyWorkingSet(h):
-                    trimmed += 1
-            except Exception:
-                pass
+        try:
+            h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED | PROCESS_SET_QUOTA, False,
+                                     p.info["pid"])
+        except Exception:
+            continue
+        if not h:                       # not ours to touch, or already gone
+            continue
+        try:
+            before = working_set(psapi, h)
+            if not psapi.EmptyWorkingSet(h):
+                continue
+            after = working_set(psapi, h)
+            trimmed += 1
+            if before is not None and after is not None and before > after:
+                released += before - after
+        except Exception:
+            continue
+        finally:
             kernel32.CloseHandle(h)
-    time.sleep(0.6)
-    return trimmed, psutil.virtual_memory().available - before
+    return trimmed, released
 
 
 SKIP_DIRS = {"$recycle.bin", "system volume information", "windows.old"}
@@ -1523,7 +1564,9 @@ class App(ctk.CTk):
     def _ram_worker(self):
         n, freed = trim_ram()
         if n:
-            text = f"TRIMMED {n} PROCESSES - FREED ABOUT {fmt(max(freed, 0))}"
+            # "released" is measured working set we actually took back, not a system delta
+            text = (f"TRIMMED {n} PROCESSES - {fmt(freed)} OF WORKING SET RELEASED" if freed
+                    else f"TRIMMED {n} PROCESSES - NO MEASURABLE CHANGE")
         else:
             text = "NOTHING TRIMMED - TRY RUNNING AS ADMINISTRATOR"
         self.safe_after(lambda: self.ram_status.configure(text=text))
