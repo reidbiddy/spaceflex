@@ -42,17 +42,13 @@ These items were the focus of the rewrite. Each is now addressed in code, so the
   Each probe now runs through `_probe(cmd, seconds)`, which sends the child's stdout to a
   temp file instead of a pipe and kills the child when the wait expires. `subprocess.run`'s
   timeout only kills the direct child, so a grandchild still holding the pipe blocked the
-  read far past the timeout (measured: 6.07 s against a 0.8 s timeout; the new path
-  returned in 0.08 s on the same command). wmic is capped at 1.0 s, CIM at 1.5 s, both
-  clamped to `budget` (3.2 s), so `gpu_names` returns by the budget plus at most a 0.5 s
+  read far past the timeout; the file keeps the read local and the child is killed when the
+  wait expires, so every probe returns by its cap. wmic is capped at 1.0 s, CIM at 1.5 s,
+  both clamped to `budget` (3.2 s), so `gpu_names` returns by the budget plus at most a 0.5 s
   kill wait even when every probe hangs.
   Detection also starts from the loop now (`self.after(60, self._start_gpu_detect)`) rather
   than during construction: a probe that answered before `mainloop()` was running had its
   `after(0, ...)` dropped, and the 6 s watchdog then painted UNKNOWN over a good answer.
-  Measured cold on this machine: the label showed `NVIDIA GeForce RTX 4060 Laptop +1` at
-  2.76 s, where it previously sat on DETECTING... until the watchdog set UNKNOWN at 6.33 s.
-  A hanging child returns `""` at its cap (0.82 s against an 0.8 s cap) and a missing wmic
-  returns `""` immediately.
 
 ## Still-real findings
 
