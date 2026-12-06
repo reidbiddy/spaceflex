@@ -12,6 +12,18 @@ These items were the focus of the rewrite. Each is now addressed in code, so the
 
 - **tick's top-5 memory walk was claimed to run on the main thread every 2s.** Not accurate against the current file. `tick` no longer rebuilds the table on the Tk thread; it delegates the scan to `self.background_scan("top", top_consumers, self._show_top, skip_if_busy=True)`, which runs the walk in a daemon thread and only calls `_show_top` back on the Tk thread. The remaining Tk-side work in `tick` is `psutil.cpu_percent()` / `psutil.virtual_memory()` plus UI updates, which is expected for a 2s telemetry refresh.
 
+## Fixed since this pass
+
+- **reveal no longer goes through a shell.** It now runs
+  `subprocess.run(["explorer", f"/select,{path}"], shell=False)`, so a scanned file name
+  containing quotes or cmd metacharacters reaches explorer as data. Verified by capturing
+  the call: `['explorer', '/select,C:\\Temp\\a"b & c.txt']`, `shell=False`.
+- **recycle_size distinguishes "cannot report" from "empty".** It returns `None` when
+  `SHQueryRecycleBinW` returns a non-zero HRESULT or raises, instead of `0`. The CLEANER
+  row shows `N/A` rather than `0.0 B` in that case, and emptying an unreadable bin reports
+  `RECYCLE BIN SIZE UNKNOWN - NOT COUNTED` instead of claiming bytes it never measured.
+  Both branches checked on the real page (unknown -> `Recycle Bin  N/A`, empty -> `0.0 B`).
+
 ## Still-real findings
 
 ### High
@@ -27,16 +39,10 @@ These items were the focus of the rewrite. Each is now addressed in code, so the
 - **gpu_name returns only one graphics adapter string from a multi-adapter system.**
   Both fallbacks take the first non-header line (`lines[0]`) from `wmic` or the first CIM instance. On a laptop or hybrid setup with an integrated and a discrete GPU, that can be the wrong adapter for what the user cares about, and there is no multi-adapter handling.
 
-- **reveal uses `shell=True` with an f-string path into `explorer /select,...`.**
-  `reveal` does `subprocess.run(f'explorer /select,\"{path}\"', shell=True)`. With a path constructed from `scan_largest` output this is low-risk in practice, but the form is still an injection surface: a file name from a scanned folder that contains quotes or shell metacharacters would be interpreted by `cmd.exe` before `explorer` sees it. The safe form is `subprocess.run(["explorer", "/select," + path])` with `shell=False`.
-
 - **set_startup writes a 13-byte REG_BINARY blob with a magic/flag prefix.**
   `set_startup` writes `(b"\x02" if on else b"\x03") + b"\x00" * 11`. The 0x02/0x03 byte is the "approved" state toggle used by this app, and the remaining 11 zero bytes are a fixed-size filler for the 13-byte structure. That is fine as an app-owned flag, but it is not the documented Windows `StartupApproved\Run` layout a reader would infer from the key path alone; if the meaning of those bytes ever drifts from what Windows expects for that key, startup-item "on/off" behavior can diverge from the registry UI.
 
 ### Low
-
-- **recycle_size does not distinguish "empty / N/A" from "a real zero-byte Recycle Bin".**
-  `recycle_size` catches all exceptions and returns `0`, and `SHQueryRecycleBinW` can also report `0` for a genuinely empty bin. The cleaner page then shows `0 B` for the Recycle Bin entry either way, so a "no recycle bin info available" state and an "actually empty" state look identical.
 
 - **update batch cleanup keeps a `.old` copy in the exe's directory until the updater .bat loop gives up.**
   `apply_update` writes a temp .bat that retries the rename and old-copy deletion for ~3 minutes. If the old copy cannot be unlocked for that long the batch gives up, leaving `<exe>.old` behind. The batch removes `.old` when it can, but the app itself never cleans a stuck leftover on a later run.
