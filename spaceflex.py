@@ -11,6 +11,7 @@ import ctypes
 import glob
 import hashlib
 import json
+import locale
 import math
 import os
 import platform
@@ -498,30 +499,57 @@ GPU_BASIC = ("microsoft basic display", "microsoft remote display", "remote desk
              "standard vga", "virtual display", "citrix", "parsec")
 
 
-def gpu_names(timeout=2.2, budget=4.5):
-    """Every graphics adapter name, or [] when nothing answers.
+def _probe(cmd, seconds):
+    """One probe, hard-capped at `seconds`: its decoded stdout, or "" if it failed/slow.
+
+    Output goes to a temp file rather than a pipe. subprocess.run's timeout kills only the
+    direct child, so a grandchild still holding the pipe keeps the read blocked long past
+    the timeout - the one case where a hung probe never returns. A file keeps the read
+    local, and the child is killed when the wait expires, so this returns by `seconds`.
+    """
+    with tempfile.TemporaryFile() as out:
+        try:
+            p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out,
+                                 stderr=subprocess.DEVNULL, creationflags=NOWIN)
+        except OSError:
+            return ""                     # wmic gone, or the launcher is blocked by policy
+        try:
+            p.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            try:
+                p.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                pass                       # unkillable child: stop waiting, report nothing
+            return ""
+        if p.returncode != 0:
+            return ""
+        out.seek(0)
+        return out.read().decode(locale.getpreferredencoding(False), "replace")
+
+
+def gpu_names(timeout=1.5, budget=3.2):
+    """Every graphics adapter name, or [] when nothing answers within `budget`.
 
     wmic is being removed from newer Windows builds, so it is tried first and PowerShell's
-    CIM cmdlet is the fallback. Each probe gets its own short timeout and the whole call
-    stops at `budget`, so a hung wmic or a slow CIM query cannot hold the caller past that
-    deadline - the OVERVIEW page's DETECTING... no longer depends on a 4s call plus a
-    watchdog to escape.
+    CIM cmdlet is the fallback. The wmic probe is capped at 1.0s and the CIM probe at
+    `timeout` (1.5s by default), each clamped to the remaining budget, so a hung wmic or a
+    slow CIM query cannot hold the caller past a short deadline and the OVERVIEW page's
+    DETECTING... clears fast even when both probes time out.
     """
     deadline = time.monotonic() + budget
+    wmic_cap = 1.0
     commands = [
         ["wmic", "path", "win32_VideoController", "get", "name"],
         ["powershell", "-NoProfile", "-NonInteractive", "-Command",
          "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name"],
     ]
-    for cmd in commands:
+    for i, cmd in enumerate(commands):
         left = deadline - time.monotonic()
         if left < 0.3:                  # no time left for another probe
             break
-        try:
-            out = subprocess.run(cmd, capture_output=True, text=True, creationflags=NOWIN,
-                                 timeout=min(timeout, left)).stdout or ""
-        except Exception:
-            continue
+        cap = wmic_cap if i == 0 else timeout
+        out = _probe(cmd, min(cap, left))
         names = []
         for line in out.splitlines():
             name = line.strip()
@@ -1517,7 +1545,10 @@ class App(ctk.CTk):
         ctk.CTkLabel(r, text="GPU", font=MONO_S, text_color=MUTED, width=56, anchor="w").pack(side="left")
         self.gpu_lbl = ctk.CTkLabel(r, text="DETECTING...", font=MONO, text_color=TEXT, anchor="w")
         self.gpu_lbl.pack(side="left")
-        threading.Thread(target=self._detect_gpu, daemon=True).start()
+        # start detection from the loop, not during construction: a probe that answers
+        # before mainloop() is running has its after(0, ...) dropped, which left the label
+        # on DETECTING... until the watchdog replaced a good answer with UNKNOWN
+        self.after(60, self._start_gpu_detect)
         self.after(6000, self._gpu_watchdog)
 
         p = self.panel(row2, "RAM optimizer", pack=False)
@@ -1544,6 +1575,9 @@ class App(ctk.CTk):
             b.pack(side="right")
             self.toprows.append((a, b))
         ctk.CTkLabel(p, text="").pack(pady=2)
+
+    def _start_gpu_detect(self):
+        threading.Thread(target=self._detect_gpu, daemon=True).start()
 
     def _detect_gpu(self):
         try:
