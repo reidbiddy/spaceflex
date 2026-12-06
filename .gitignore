@@ -1,0 +1,15 @@
+# PyInstaller output
+build/
+dist/
+
+# python
+__pycache__/
+*.py[cod]
+
+# local env and logs
+.env
+*.log
+
+# Freebuff scratch
+.freebuff/
+.cloud-attachments/

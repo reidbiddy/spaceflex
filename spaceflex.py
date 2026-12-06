@@ -1,0 +1,2801 @@
+"""
+SpaceFlex - PC optimizer with Game Mode (Windows)
+Requires: pip install psutil customtkinter pillow
+Build:    pyinstaller --onefile --windowed --collect-all customtkinter --collect-all psutil
+          --icon spaceflex.ico --add-data "spaceflex.ico;." --name SpaceFlex spaceflex.py
+Optional: drop a photo named preview.jpg next to spaceflex.py (or the built .exe), or in an
+          "assets" folder beside it, to use it as the Display page's before/after preview.
+Dev:      python spaceflex.py --dev    (adds the DEV TOOLS page; never ship a build using it)
+"""
+import ctypes
+import glob
+import hashlib
+import json
+import math
+import os
+import platform
+import random
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tkinter as tk
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from tkinter import filedialog, messagebox
+
+import customtkinter as ctk
+import psutil
+from PIL import Image, ImageDraw, ImageTk, ImageFilter, ImageChops
+
+try:
+    import winreg
+except ImportError:
+    winreg = None
+
+APP_NAME = "SpaceFlex"
+APP_VERSION = "2.9.2"
+
+BG, PANEL, BORDER = "#0a0c0f", "#11141a", "#242a33"
+TEXT, MUTED, ACCENT, ALERT = "#d9dde3", "#69727f", "#ff7a1a", "#ff3b3b"
+EMPTY, LINE2 = "#1b2028", "#8fa1b8"
+MONO, MONO_S, MONO_B = ("Consolas", 12), ("Consolas", 10), ("Consolas", 12, "bold")
+NOWIN = 0x08000000
+
+ctk.set_appearance_mode("dark")
+
+
+# ------------------------------------------------------------ helpers
+def fmt(n):
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024:
+            return f"{n:.1f} {u}"
+        n /= 1024
+    return f"{n:.1f} PB"
+
+
+def fsize(p):
+    try:
+        return os.path.getsize(p)
+    except OSError:
+        return 0
+
+
+def is_admin():
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def collect(paths):
+    out = []
+    for p in paths:
+        if not p:
+            continue
+        if "*" in p:
+            out += [f for f in glob.glob(p) if os.path.isfile(f)]
+        elif os.path.isdir(p):
+            for dp, _d, fs in os.walk(p, onerror=lambda e: None):
+                out += [os.path.join(dp, f) for f in fs]
+    return out
+
+
+LOCAL = os.environ.get("LOCALAPPDATA", "")
+WINDIR = os.environ.get("SystemRoot", r"C:\Windows")
+TARGETS = {
+    "User temp files": [os.environ.get("TEMP", "")],
+    "Windows temp files": [os.path.join(WINDIR, "Temp")],
+    "Thumbnail cache": [os.path.join(LOCAL, r"Microsoft\Windows\Explorer\thumbcache_*.db")],
+    "Internet cache": [os.path.join(LOCAL, r"Microsoft\Windows\INetCache")],
+    "Chrome cache": [os.path.join(LOCAL, r"Google\Chrome\User Data\Default\Cache\Cache_Data")],
+    "Edge cache": [os.path.join(LOCAL, r"Microsoft\Edge\User Data\Default\Cache\Cache_Data")],
+}
+RECYCLE = "Recycle Bin"
+
+
+class RBInfo(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint32), ("size", ctypes.c_int64), ("items", ctypes.c_int64)]
+
+
+def recycle_size():
+    try:
+        i = RBInfo()
+        i.cbSize = ctypes.sizeof(i)
+        ctypes.windll.shell32.SHQueryRecycleBinW(None, ctypes.byref(i))
+        return int(i.size)
+    except Exception:
+        return 0
+
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+APPROVED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+HIVES = [("CURRENT USER", "HKEY_CURRENT_USER"), ("ALL USERS", "HKEY_LOCAL_MACHINE")]
+
+
+def list_startup():
+    items = []
+    if not winreg:
+        return items
+    for scope, hn in HIVES:
+        hive = getattr(winreg, hn)
+        try:
+            with winreg.OpenKey(hive, RUN_KEY) as k:
+                i = 0
+                while True:
+                    try:
+                        name = winreg.EnumValue(k, i)[0]
+                    except OSError:
+                        break
+                    i += 1
+                    try:
+                        with winreg.OpenKey(hive, APPROVED) as ak:
+                            on = winreg.QueryValueEx(ak, name)[0][0] % 2 == 0
+                    except OSError:
+                        on = True
+                    items.append((name, scope, hn, on))
+        except OSError:
+            pass
+    return items
+
+
+def set_startup(hn, name, on):
+    with winreg.CreateKeyEx(getattr(winreg, hn), APPROVED, 0, winreg.KEY_SET_VALUE) as k:
+        winreg.SetValueEx(k, name, 0, winreg.REG_BINARY, (b"\x02" if on else b"\x03") + b"\x00" * 11)
+
+
+HIGH_PERF = "8c5e7fda-e8bf-4a96-9a85-a69e23a8c635"
+BALANCED = "381b4222-f694-41f0-9685-ff5bb260df2e"
+
+# ------------------------------------------------------------ background apps
+# The BACKGROUND page can only close processes listed here. Anything that is not
+# on this list is never offered, and Windows/driver processes are filtered out of
+# the "heavy apps" section even if they somehow appear.
+# name (no .exe): (label, group, ticked by default)
+STOPPABLE = {
+    # launchers - pointless while you are not gaming
+    "steam": ("Steam", "LAUNCHER", True),
+    "steamwebhelper": ("Steam", "LAUNCHER", True),
+    "gameoverlayui": ("Steam", "LAUNCHER", True),
+    "epicgameslauncher": ("Epic Games", "LAUNCHER", True),
+    "epicwebhelper": ("Epic Games", "LAUNCHER", True),
+    "battle.net": ("Battle.net", "LAUNCHER", True),
+    "riotclientservices": ("Riot Client", "LAUNCHER", True),
+    "riotclientux": ("Riot Client", "LAUNCHER", True),
+    "riotclientcrashhandler": ("Riot Client", "LAUNCHER", True),
+    "eadesktop": ("EA app", "LAUNCHER", True),
+    "eabackgroundservice": ("EA app", "LAUNCHER", True),
+    "origin": ("EA app", "LAUNCHER", True),
+    "ubisoftconnect": ("Ubisoft Connect", "LAUNCHER", True),
+    "ubisoftconnectwebhelper": ("Ubisoft Connect", "LAUNCHER", True),
+    "galaxyclient": ("GOG Galaxy", "LAUNCHER", True),
+    "galaxyclienthelper": ("GOG Galaxy", "LAUNCHER", True),
+    "overwolf": ("Overwolf", "LAUNCHER", True),
+    "overwolfbrowser": ("Overwolf", "LAUNCHER", True),
+    # updaters and telemetry
+    "googleupdate": ("Google Update", "UPDATER", True),
+    "googleupdateonetime": ("Google Update", "UPDATER", True),
+    "googlecrashhandler": ("Google Update", "UPDATER", True),
+    "googlecrashhandler64": ("Google Update", "UPDATER", True),
+    "microsoftedgeupdate": ("Edge Update", "UPDATER", True),
+    "microsoftedgeupdatem": ("Edge Update", "UPDATER", True),
+    "adobearm": ("Adobe Updater", "UPDATER", True),
+    "ccxprocess": ("Adobe Creative Cloud", "UPDATER", True),
+    "jusched": ("Java Updater", "UPDATER", True),
+    "officeclicktorun": ("Office Click-to-Run", "UPDATER", True),
+    "nvidia web helper": ("GeForce Experience", "UPDATER", True),
+    # chat and media - only if you are not using them
+    "discord": ("Discord", "CHAT", False),
+    "discordcanary": ("Discord", "CHAT", False),
+    "discordptb": ("Discord", "CHAT", False),
+    "slack": ("Slack", "CHAT", False),
+    "telegram": ("Telegram", "CHAT", False),
+    "whatsapp": ("WhatsApp", "CHAT", False),
+    "zoom": ("Zoom", "CHAT", False),
+    "teams": ("Teams", "CHAT", False),
+    "ms-teams": ("Teams", "CHAT", False),
+    "skype": ("Skype", "CHAT", False),
+    "spotify": ("Spotify", "MEDIA", False),
+    "tidal": ("TIDAL", "MEDIA", False),
+    # hardware software - closing may turn off RGB, fan curves or macro keys
+    "icue": ("Corsair iCUE", "VENDOR", False),
+    "armourycrate": ("Armoury Crate", "VENDOR", False),
+    "asusupdatechecker": ("Armoury Crate", "VENDOR", False),
+    "razercentral": ("Razer Central", "VENDOR", False),
+    "razer synapse": ("Razer Synapse", "VENDOR", False),
+    "logioptionsplus": ("Logitech Options+", "VENDOR", False),
+    # sync - closing stops the folder syncing until you reopen it
+    "onedrive": ("OneDrive", "SYNC", False),
+    "dropbox": ("Dropbox", "SYNC", False),
+    "googledrivefs": ("Google Drive", "SYNC", False),
+}
+
+# Groups that never start ticked: closing hardware software can drop fan curves, RGB or macro
+# keys, and closing a sync client pauses syncing until it is reopened. You can still tick them.
+OPT_IN_GROUPS = ("VENDOR", "SYNC")
+
+
+def stoppable_by_label():
+    """label -> the process names (.exe) that make up that app, for GAME MODE and PROFILES."""
+    out = {}
+    for key, (label, _group, _default) in STOPPABLE.items():
+        exe = key if key.endswith(".exe") else key + ".exe"
+        names = out.setdefault(label, [])
+        if exe not in names:
+            names.append(exe)
+    return {label: sorted(names) for label, names in out.items()}
+
+
+# Never offered: shell, security and system plumbing.
+PROTECTED = {
+    "system", "idle", "registry", "memory compression", "smss", "csrss", "wininit", "winlogon",
+    "services", "lsass", "lsaiso", "svchost", "dwm", "explorer", "fontdrvhost", "ctfmon",
+    "sihost", "taskhostw", "audiodg", "spoolsv", "searchhost", "searchindexer", "searchapp",
+    "startmenuexperiencehost", "shellexperiencehost", "textinputhost", "runtimebroker",
+    "applicationframehost", "lockapp", "taskmgr", "msmpeng", "nissrv", "securityhealthservice",
+    "securityhealthsystray", "smartscreen", "sppsvc", "wudfhost", "conhost", "dllhost",
+    "backgroundtaskhost", "widgets", "widgetservice", "phoneexperiencehost", "yourphone",
+    "sechealthui", "securityhealthui", "msedgewebview2", "gamebar", "gamebarftserver",
+    "xboxgamebarwidgets", "nvidia overlay", "nvidia share", "nvcontainer", "nvsphelper64",
+    "spaceflex", "python", "pythonw",
+}
+
+
+def _proc_key(p):
+    name = (p.info.get("name") or "").lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _proc_ram(p):
+    mi = p.info.get("memory_info")
+    return int(mi.rss) if mi else 0
+
+
+def scan_closeable():
+    """Running apps that match STOPPABLE, grouped per app."""
+    me = os.getpid()
+    base = os.path.abspath(sys.executable).lower()
+    groups = {}
+    for p in psutil.process_iter(["pid", "name", "memory_info", "exe"]):
+        try:
+            entry = STOPPABLE.get(_proc_key(p))
+            if not entry or p.info["pid"] == me:
+                continue
+            exe = str(p.info.get("exe") or "")
+            if exe and os.path.abspath(exe).lower() == base:
+                continue
+            label, group, default = entry
+            g = groups.get(label)
+            if not g:
+                g = groups[label] = {"label": label, "group": group, "default": default,
+                                     "pids": [], "ram": 0}
+            g["pids"].append(p.info["pid"])
+            g["ram"] += _proc_ram(p)
+        except (psutil.Error, OSError):
+            continue
+    return sorted(groups.values(), key=lambda g: (-g["ram"], g["label"]))
+
+
+def scan_heavy(skip_labels=(), limit=10, floor=150 * 1024 * 1024):
+    """Big user apps that are not on the safe list, grouped per process name."""
+    me, parent = os.getpid(), os.getppid()
+    base = os.path.abspath(sys.executable).lower()
+    root = os.path.abspath(os.environ.get("SystemRoot") or r"C:\Windows").lower()
+    skip = {s.lower() for s in skip_labels}
+    found = {}
+    for p in psutil.process_iter(["pid", "name", "memory_info", "exe", "username"]):
+        try:
+            key = _proc_key(p)
+            pid = p.info["pid"]
+            if not key or pid in (me, parent) or key in PROTECTED or key in skip:
+                continue
+            ram = _proc_ram(p)
+            if ram < floor:
+                continue
+            user = str(p.info.get("username") or "").upper()
+            if user.endswith(("SYSTEM", "LOCAL SERVICE", "NETWORK SERVICE")):
+                continue
+            exe = str(p.info.get("exe") or "")
+            if not exe:
+                continue
+            path = os.path.abspath(exe).lower()
+            if path == base or path.startswith(root + os.sep):
+                continue
+            g = found.get(key)
+            if not g:
+                g = found[key] = {"label": key + ".exe", "group": "APP", "default": False,
+                                  "pids": [], "ram": 0}
+            g["pids"].append(pid)
+            g["ram"] += ram
+        except (psutil.Error, OSError):
+            continue
+    out = sorted(found.values(), key=lambda g: -g["ram"])
+    return out[:limit]
+
+
+def powercfg(*args):
+    return subprocess.run(["powercfg", *args], capture_output=True, text=True, creationflags=NOWIN)
+
+
+def find_guid(text):
+    return next((t for t in text.split() if len(t) == 36 and t.count("-") == 4), None)
+
+
+def set_high_performance():
+    if powercfg("/setactive", HIGH_PERF).returncode == 0:
+        return True
+    guid = find_guid(powercfg("-duplicatescheme", HIGH_PERF).stdout)
+    return bool(guid) and powercfg("/setactive", guid).returncode == 0
+
+
+def set_windows_game_mode(on):
+    k = winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\GameBar")
+    winreg.SetValueEx(k, "AutoGameModeEnabled", 0, winreg.REG_DWORD, int(on))
+
+
+# ---- profiles + benchmark helpers
+CONFIG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SpaceFlex")
+PROFILE_FILE = os.path.join(CONFIG_DIR, "profiles.json")
+TEMPLATES = {"Fortnite": "FortniteClient-Win64-Shipping.exe", "Roblox": "RobloxPlayerBeta.exe",
+             "Valorant": "VALORANT-Win64-Shipping.exe", "Counter-Strike 2": "cs2.exe",
+             "Minecraft (Java)": "javaw.exe", "League of Legends": "League of Legends.exe"}
+
+
+def load_profiles():
+    try:
+        with open(PROFILE_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return []
+
+
+def save_profiles(profiles):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with open(PROFILE_FILE, "w", encoding="utf-8") as f:
+        json.dump(profiles, f, indent=2)
+
+
+def snapshot():
+    cpu = psutil.cpu_percent(interval=1)
+    return {"free": psutil.virtual_memory().available, "cpu": cpu, "procs": len(psutil.pids())}
+
+
+def close_processes(names):
+    closed = 0
+    for p in psutil.process_iter(["name"]):
+        if (p.info["name"] or "").lower() in names:
+            try:
+                p.terminate()
+                closed += 1
+            except Exception:
+                pass
+    return closed
+
+
+def set_priority(name):
+    hit = 0
+    for p in psutil.process_iter(["name"]):
+        if (p.info["name"] or "").lower() == name.lower():
+            try:
+                p.nice(psutil.HIGH_PRIORITY_CLASS)
+                hit += 1
+            except Exception:
+                pass
+    return hit
+
+
+def gpu_name():
+    # wmic is being removed from newer Windows builds, so try it first (fast when present)
+    # and fall back to PowerShell's CIM cmdlet if it is missing or gives nothing.
+    commands = [
+        ["wmic", "path", "win32_VideoController", "get", "name"],
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+         "(Get-CimInstance Win32_VideoController | Select-Object -First 1 -ExpandProperty Name)"],
+    ]
+    for cmd in commands:
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, creationflags=NOWIN,
+                                 timeout=4).stdout
+            lines = [l.strip() for l in out.splitlines() if l.strip() and "Name" not in l]
+            if lines:
+                return lines[0]
+        except Exception:
+            continue
+    return "UNKNOWN"
+
+
+PROCESS_QUERY_LIMITED = 0x1000
+PROCESS_SET_QUOTA = 0x0100
+
+
+def trim_ram():
+    before = psutil.virtual_memory().available
+    trimmed = 0
+    kernel32, psapi = ctypes.windll.kernel32, ctypes.windll.psapi
+    for p in psutil.process_iter(["pid"]):
+        h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED | PROCESS_SET_QUOTA, False, p.info["pid"])
+        if h:
+            try:
+                if psapi.EmptyWorkingSet(h):
+                    trimmed += 1
+            except Exception:
+                pass
+            kernel32.CloseHandle(h)
+    time.sleep(0.6)
+    return trimmed, psutil.virtual_memory().available - before
+
+
+SKIP_DIRS = {"$recycle.bin", "system volume information", "windows.old"}
+
+
+def scan_largest(root, limit=20, max_files=150000):
+    files, seen = [], 0
+    for dirpath, dirs, names in os.walk(root, onerror=lambda e: None):
+        dirs[:] = [d for d in dirs if d.lower() not in SKIP_DIRS]
+        for name in names:
+            fp = os.path.join(dirpath, name)
+            try:
+                sz = os.path.getsize(fp)
+            except OSError:
+                continue
+            files.append((fp, sz))
+            seen += 1
+        if seen >= max_files:
+            break
+    files.sort(key=lambda x: -x[1])
+    return files[:limit]
+
+
+# ---- network helpers
+PING_TARGETS = [("CLOUDFLARE", "1.1.1.1", 443), ("GOOGLE", "8.8.8.8", 443),
+                ("QUAD9", "9.9.9.9", 443), ("OPENDNS", "208.67.222.222", 443)]
+
+
+def tcp_ping(host, port=443, count=5, timeout=1.5):
+    times = []
+    for _ in range(count):
+        t = time.perf_counter()
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                pass
+            times.append((time.perf_counter() - t) * 1000)
+        except OSError:
+            pass
+        time.sleep(0.15)
+    loss = 100 * (count - len(times)) / count
+    if not times:
+        return {"avg": None, "min": None, "max": None, "jitter": None, "loss": loss}
+    jitter = sum(abs(a - b) for a, b in zip(times, times[1:])) / max(len(times) - 1, 1)
+    return {"avg": sum(times) / len(times), "min": min(times), "max": max(times),
+            "jitter": jitter, "loss": loss}
+
+
+# ---- display tuning helpers
+SETTINGS_FILE = os.path.join(CONFIG_DIR, "settings.json")
+PW, PH = 640, 300
+DISPLAY_DEFAULTS = {"hue": 0, "sat": 100, "vib": 100, "temp": 0, "red": 100, "green": 100,
+                    "blue": 100, "bright": 0, "contrast": 100}
+DISPLAY_PRESETS = {"Stock": {}, "Golden Hour": {"temp": 42, "sat": 118, "contrast": 106},
+                   "Arctic Blue": {"temp": -48, "sat": 108, "hue": -5},
+                   "Vivid Nature": {"sat": 150, "vib": 130, "contrast": 104},
+                   "Moody Film": {"sat": 72, "contrast": 112, "temp": 8, "bright": -4}}
+SLIDERS_COLOR = (("hue", "HUE", -180, 180), ("sat", "SATURATION", 0, 300), ("vib", "VIBRANCE", 0, 200),
+                 ("temp", "TEMPERATURE", -100, 100), ("red", "RED", 0, 200), ("green", "GREEN", 0, 200),
+                 ("blue", "BLUE", 0, 200))
+SLIDERS_TONE = (("bright", "BRIGHTNESS", -50, 50), ("contrast", "CONTRAST", 50, 150))
+IDENTITY = ([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [0, 0, 0])
+
+
+def fmt_dv(key, v):
+    if key == "hue":
+        return f"{v:+.0f}\u00b0"
+    if key == "temp":
+        return "NEUTRAL" if round(v) == 0 else f"{'WARM' if v > 0 else 'COOL'} {abs(v):.0f}"
+    if key == "bright":
+        return f"{v:+.0f}"
+    return f"{v:.0f}%"
+
+
+def mat_mul(a, b):
+    return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+
+
+def color_matrix(v):
+    # column-vector convention: out = M * in + offset
+    ang = math.radians(v["hue"])
+    c, sn = math.cos(ang), math.sin(ang)
+    hue = [[.213 + c * .787 - sn * .213, .715 - c * .715 - sn * .715, .072 - c * .072 + sn * .928],
+           [.213 - c * .213 + sn * .143, .715 + c * .285 + sn * .140, .072 - c * .072 - sn * .283],
+           [.213 - c * .213 - sn * .787, .715 - c * .715 + sn * .715, .072 + c * .928 + sn * .072]]
+    sat = v["sat"] / 100 * (1 + 0.35 * (v["vib"] - 100) / 100)   # vibrance approximated as extra saturation
+    lum = (0.2126, 0.7152, 0.0722)
+    satm = [[(1 - sat) * lum[j] + (sat if i == j else 0) for j in range(3)] for i in range(3)]
+    t = v["temp"] / 100 * 0.25
+    temp = [[1 + t, 0, 0], [0, 1, 0], [0, 0, 1 - t]]
+    gain = [[v["red"] / 100, 0, 0], [0, v["green"] / 100, 0], [0, 0, v["blue"] / 100]]
+    k = v["contrast"] / 100
+    con = [[k, 0, 0], [0, k, 0], [0, 0, k]]
+    m = mat_mul(con, mat_mul(gain, mat_mul(temp, mat_mul(satm, hue))))
+    off = (0.5 - 0.5 * k) + v["bright"] / 250
+    return m, [off, off, off]
+
+
+def process(im, m, off):
+    mat = (m[0][0], m[0][1], m[0][2], off[0] * 255, m[1][0], m[1][1], m[1][2], off[1] * 255,
+           m[2][0], m[2][1], m[2][2], off[2] * 255)
+    return im.convert("RGB", mat)
+
+
+def make_scene(w, h, seed=7):
+    # a generated dawn-over-mountains landscape, built in photographic layers
+    # (gradient sky, soft glow, blurred clouds, hazy ridgelines, water, grain, vignette)
+    # rather than flat cartoon shapes - used only when no real preview.jpg is supplied.
+    rnd = random.Random(seed)
+    im = Image.new("RGB", (w, h))
+    d = ImageDraw.Draw(im)
+    horizon = int(h * 0.60)
+
+    top, mid, bot = (24, 32, 60), (198, 108, 102), (255, 190, 118)
+    for y in range(horizon):
+        t = y / horizon
+        if t < 0.55:
+            tt = t / 0.55
+            c = tuple(int(top[i] + (mid[i] - top[i]) * tt) for i in range(3))
+        else:
+            tt = (t - 0.55) / 0.45
+            c = tuple(int(mid[i] + (bot[i] - mid[i]) * tt) for i in range(3))
+        d.line([(0, y), (w, y)], fill=c)
+
+    sun_x, sun_y = int(w * 0.64), int(horizon * 0.68)
+    glow = Image.new("RGB", (w, h), (0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    for rad, col in ((w * .10, (255, 196, 130)), (w * .055, (255, 214, 156)),
+                     (w * .024, (255, 240, 206))):
+        gd.ellipse([sun_x - rad, sun_y - rad, sun_x + rad, sun_y + rad], fill=col)
+    glow = glow.filter(ImageFilter.GaussianBlur(int(w * .03)))
+    im = Image.blend(im, ImageChops.screen(im, glow), 0.8)
+    ImageDraw.Draw(im).ellipse([sun_x - w * .028, sun_y - w * .028, sun_x + w * .028, sun_y + w * .028],
+                               fill=(255, 250, 232))
+
+    clouds = Image.new("L", (w, h), 0)
+    cd = ImageDraw.Draw(clouds)
+    for _ in range(16):
+        cx, cy = rnd.uniform(0, w), rnd.uniform(0, horizon * 0.55)
+        rw, rh = rnd.uniform(w * .08, w * .2), rnd.uniform(6, 16)
+        cd.ellipse([cx - rw, cy - rh, cx + rw, cy + rh], fill=rnd.randint(40, 110))
+    clouds = clouds.filter(ImageFilter.GaussianBlur(14))
+    im = Image.composite(Image.new("RGB", (w, h), (255, 244, 234)), im,
+                         clouds.point(lambda v: int(v * 0.45)))
+
+    for layer, (base_y, amp, color, blur) in enumerate((
+            (horizon - 10, h * .07, (150, 148, 176), 4),
+            (horizon + 2, h * .11, (96, 92, 120), 2),
+            (horizon + 14, h * .16, (54, 52, 68), 0))):
+        steps = 10
+        pts = [(0, horizon + 30)]
+        for i in range(steps + 1):
+            x = w * i / steps
+            y = (base_y - amp * abs(math.sin(i * 1.35 + layer * 2.1))
+                 - rnd.uniform(0, amp * 0.4))
+            pts.append((x, y))
+        pts.append((w, horizon + 30))
+        mask = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(mask).polygon(pts, fill=255)
+        band = Image.new("RGB", (w, h), color)
+        if blur:
+            mask = mask.filter(ImageFilter.GaussianBlur(blur))
+        im.paste(band, (0, 0), mask)
+
+    d = ImageDraw.Draw(im)
+    wtop, wbot = (66, 66, 92), (26, 28, 42)
+    for y in range(horizon, h):
+        t = (y - horizon) / max(h - horizon, 1)
+        d.line([(0, y), (w, y)], fill=tuple(int(wtop[i] + (wbot[i] - wtop[i]) * t) for i in range(3)))
+    for i in range(8):
+        y = horizon + 6 + i * (h - horizon) // 10
+        if y >= h - 4:
+            break
+        wob = math.sin(i * 1.7) * (w * .02)
+        half = w * .05 * (1 - i / 10)
+        d.line([(sun_x - half + wob, y), (sun_x + half + wob, y)], fill=(222, 170, 142), width=2)
+
+    fg_top = int(h * 0.93)
+    d.rectangle([0, fg_top, w, h], fill=(16, 18, 22))
+    for _ in range(int(w / 14)):
+        x = rnd.uniform(0, w)
+        hgt = rnd.uniform(h * .03, h * .07)
+        d.line([(x, fg_top), (x + rnd.uniform(-4, 4), fg_top - hgt)], fill=(12, 14, 16), width=2)
+
+    noise = Image.effect_noise((w, h), 16).convert("L")
+    grain = Image.merge("RGB", (noise, noise, noise))
+    im = Image.blend(im, grain, 0.035)
+    vign = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(vign).ellipse([-w * .25, -h * .4, w * 1.25, h * 1.4], fill=255)
+    vign = vign.filter(ImageFilter.GaussianBlur(int(w * .12)))
+    im = Image.composite(im, Image.new("RGB", (w, h), (0, 0, 0)),
+                         vign.point(lambda v: 255 - int((255 - v) * 0.45)))
+    return im
+
+
+PHOTO_CANDIDATES = ("preview.jpg", "preview.jpeg", "preview.png",
+                    os.path.join("assets", "preview.jpg"), os.path.join("assets", "preview.png"))
+
+
+def app_dir():
+    try:
+        base = sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__)
+        return os.path.dirname(base)
+    except Exception:
+        return os.getcwd()
+
+
+def load_base_scene(w, h):
+    # Lets anyone selling this swap in a real photo: drop a file named preview.jpg (or .png)
+    # next to the script/exe, or in an "assets" subfolder, and it replaces the generated scene.
+    # No photo ships with SpaceFlex by default, since a photo pulled from the web could carry
+    # a license that does not allow reselling it inside paid software.
+    for name in PHOTO_CANDIDATES:
+        path = os.path.join(app_dir(), name)
+        if os.path.isfile(path):
+            try:
+                im = Image.open(path).convert("RGB")
+                sw, sh = im.size
+                target, src = w / h, sw / sh
+                if src > target:
+                    nw = int(sh * target)
+                    x0 = (sw - nw) // 2
+                    im = im.crop((x0, 0, x0 + nw, sh))
+                else:
+                    nh = int(sw / target)
+                    y0 = (sh - nh) // 2
+                    im = im.crop((0, y0, sw, y0 + nh))
+                return im.resize((w, h), Image.LANCZOS), True
+            except Exception:
+                pass
+    return make_scene(w, h), False
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_settings(data):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+
+
+# ------------------------------------------------------------ licensing
+# Gumroad handles key generation and refunds/chargebacks for you, so there is no server
+# of your own to run. Fill product_id (or product_permalink) in before you sell a build;
+# while both are blank the app runs as an unrestricted developer build.
+LICENSE_CONFIG = {
+    "product_id": "",          # <- Gumroad product id (the long id from the product's URL)
+    "product_permalink": "",   # <- legacy fallback; products made after Jan 2023 need product_id
+    "store_url": "",           # <- your Gumroad page, opened by BUY A LICENSE
+    "trial_days": 14,
+    "recheck_days": 7,         # re-verify with the server this often (offline keeps working)
+    "dev_tools": False,        # true = always show DEV TOOLS. MUST be false in builds you sell.
+}
+PREMIUM_PAGES = {"GAME MODE", "PROFILES", "DISPLAY", "DISK", "BACKGROUND"}
+LICENSE_FILE = os.path.join(CONFIG_DIR, "license.json")
+DEV_FILE = os.path.join(CONFIG_DIR, "dev.json")
+GUMROAD_VERIFY = "https://api.gumroad.com/v2/licenses/verify"
+GUMROAD_SALES = "https://api.gumroad.com/v2/sales"
+
+# ------------------------------------------------------------ updates
+# Point ONE of these at where you publish builds, then the app updates itself from then on.
+# github_repo is easiest: create a repo, push, tag a release, and GitHub hosts the exe for you.
+UPDATE_CONFIG = {
+    "github_repo": "reidbiddy/spaceflex",   # newest GitHub release is the update source
+    "feed_url": "",            # or a JSON: {"version", "url", "sha256", "notes"}
+    "check_on_start": True,
+}
+
+
+def devtools_enabled():
+    return bool(LICENSE_CONFIG.get("dev_tools")) or "--dev" in sys.argv
+
+
+def load_dev():
+    try:
+        with open(DEV_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_dev(data):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    try:
+        with open(DEV_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    except OSError:
+        pass
+
+
+def license_enabled():
+    return bool(LICENSE_CONFIG["product_id"] or LICENSE_CONFIG["product_permalink"])
+
+
+def resource_path(name):
+    # works both from source (file beside spaceflex.py) and inside a PyInstaller bundle (_MEIPASS)
+    base = getattr(sys, "_MEIPASS", "") or os.path.dirname(os.path.abspath(__file__))
+    for p in (os.path.join(base, name), os.path.join(app_dir(), name)):
+        if os.path.isfile(p):
+            return p
+    return os.path.join(base, name)
+
+
+def load_license():
+    try:
+        with open(LICENSE_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_license(data):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    try:
+        with open(LICENSE_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    except OSError:
+        pass
+
+
+def verify_license(key):
+    """Ask Gumroad about a key.
+
+    Returns (True, msg, email) for a live license, (False, msg, "") for a key that is
+    invalid/refunded/charged back, or (None, msg, "") when the server could not be reached.
+    The None case is kept separate on purpose: a network blip must never wipe a paid license.
+    """
+    payload = {"license_key": key.strip(), "increment_uses_count": "false"}
+    if devtools_enabled() and key.strip().upper().startswith("TEST-"):
+        return True, "TEST KEY ACCEPTED (DEV MODE ONLY)", "dev@local"
+    if LICENSE_CONFIG["product_id"]:
+        payload["product_id"] = LICENSE_CONFIG["product_id"]
+    else:
+        payload["product_permalink"] = LICENSE_CONFIG["product_permalink"]
+    body = None
+    try:
+        req = urllib.request.Request(
+            GUMROAD_VERIFY, data=urllib.parse.urlencode(payload).encode(),
+            headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}",
+                     "Content-Type": "application/x-www-form-urlencoded"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                raw = resp.read()
+        except urllib.error.HTTPError as e:
+            raw = e.read()          # Gumroad answers 404 for a bad key - still parse it
+        body = json.loads(raw.decode("utf-8", "replace"))
+    except Exception:
+        return None, "COULD NOT REACH THE LICENSE SERVER - CHECK YOUR CONNECTION", ""
+
+    if not isinstance(body, dict) or not body.get("success"):
+        return False, "KEY NOT RECOGNISED - CHECK IT AND TRY AGAIN", ""
+    purchase = body.get("purchase") or {}
+    if purchase.get("refunded"):
+        return False, "THIS PURCHASE WAS REFUNDED", ""
+    if purchase.get("chargebacked"):
+        return False, "THIS PURCHASE WAS CHARGED BACK", ""
+    if purchase.get("subscription_ended_at"):
+        return False, "THIS SUBSCRIPTION HAS ENDED", ""
+    return True, "LICENSE ACTIVATED", (purchase.get("email") or "")
+
+
+def gumroad_sales(token, product_id="", max_pages=6):
+    """List sales (and therefore license keys) for a product, newest first.
+
+    Needs a Gumroad access token with the view_sales scope. Returns (sales, error);
+    sales is None when the request failed.
+    """
+    out, page_key = [], None
+    for _ in range(max_pages):
+        params = {"access_token": token}
+        if product_id:
+            params["product_id"] = product_id
+        if page_key:
+            params["page_key"] = page_key
+        try:
+            with urllib.request.urlopen(
+                    f"{GUMROAD_SALES}?{urllib.parse.urlencode(params)}", timeout=15) as resp:
+                body = json.loads(resp.read().decode("utf-8", "replace"))
+        except Exception:
+            return None, "COULD NOT REACH GUMROAD - CHECK THE TOKEN AND YOUR CONNECTION"
+        if not isinstance(body, dict) or not body.get("success"):
+            return None, (body or {}).get("message") or "GUMROAD REJECTED THE TOKEN"
+        out.extend(body.get("sales") or [])
+        page_key = body.get("next_page_key")
+        if not page_key:
+            break
+    out.sort(key=lambda s: str(s.get("created_at") or ""), reverse=True)
+    return out, ""
+
+
+def version_tuple(v):
+    parts = []
+    for piece in str(v).lstrip("vV").split("."):
+        digits = ""
+        for ch in piece:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        parts.append(int(digits or 0))
+    return tuple(parts)
+
+
+def fetch_update():
+    """Return (info, "") for the newest published build, or (None, reason)."""
+    repo = UPDATE_CONFIG["github_repo"].strip()
+    feed = UPDATE_CONFIG["feed_url"].strip()
+    try:
+        if repo:
+            req = urllib.request.Request(
+                f"https://api.github.com/repos/{repo}/releases/latest",
+                headers={"Accept": "application/vnd.github+json",
+                         "User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+            if not isinstance(data, dict):
+                return None, "UNEXPECTED RESPONSE FROM GITHUB"
+            assets = data.get("assets") or []
+            exe = next((a for a in assets if str(a.get("name", "")).lower().endswith(".exe")), None)
+            if not exe:
+                return None, "THE LATEST RELEASE HAS NO .EXE ATTACHED"
+            digest = str(exe.get("digest") or "")
+            sha = digest.split(":", 1)[1] if digest.startswith("sha256:") else ""
+            return {"version": str(data.get("tag_name") or "").lstrip("vV"),
+                    "url": str(exe.get("browser_download_url") or ""),
+                    "sha256": sha, "notes": str(data.get("body") or "")}, ""
+        if feed:
+            req = urllib.request.Request(feed, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+            if not isinstance(data, dict) or not data.get("version") or not data.get("url"):
+                return None, "UPDATE FEED NEEDS version AND url"
+            return {"version": str(data["version"]).lstrip("vV"), "url": str(data["url"]),
+                    "sha256": str(data.get("sha256") or ""),
+                    "notes": str(data.get("notes") or "")}, ""
+    except Exception:
+        return None, "COULD NOT CHECK FOR UPDATES - CHECK YOUR CONNECTION"
+    return None, "NO UPDATE SOURCE CONFIGURED"
+
+
+def download_file(url, dest, progress=None, expected_sha=""):
+    """Stream a build to disk, verifying size and (if given) SHA-256."""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+        with urllib.request.urlopen(req, timeout=30) as resp, open(dest, "wb") as out:
+            total = int(resp.headers.get("Content-Length") or 0)
+            done, h = 0, hashlib.sha256()
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                out.write(chunk)
+                h.update(chunk)
+                done += len(chunk)
+                if progress:
+                    progress(done, total)
+        if done < 500_000:
+            os.remove(dest)
+            return False, "THE DOWNLOADED FILE LOOKS TOO SMALL - ABORTED"
+        if expected_sha and h.hexdigest().lower() != expected_sha.lower():
+            os.remove(dest)
+            return False, "CHECKSUM MISMATCH - DOWNLOAD ABORTED"
+        return True, ""
+    except Exception:
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
+        return False, "DOWNLOAD FAILED - CHECK YOUR CONNECTION"
+
+
+def write_autostart(on):
+    if not winreg:
+        return False
+    if getattr(sys, "frozen", False):
+        cmd = f'"{sys.executable}" --minimized'
+    else:
+        pyw = sys.executable.replace("python.exe", "pythonw.exe")
+        cmd = f'"{pyw}" "{os.path.abspath(__file__)}" --minimized'
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            if on:
+                winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, cmd)
+            else:
+                try:
+                    winreg.DeleteValue(k, APP_NAME)
+                except OSError:
+                    pass
+        return True
+    except OSError:
+        return False
+
+
+class MAGCOLOREFFECT(ctypes.Structure):
+    _fields_ = [("transform", (ctypes.c_float * 5) * 5)]
+
+
+class ColorEffect:
+    # Applies a color matrix to the whole screen via the Windows Magnification API.
+    # This API has a few hard limits that no amount of retrying gets around: it has
+    # no effect over a Remote Desktop session, inside most virtual machines, or while
+    # the session is locked. Everywhere else it should work without admin rights.
+    def __init__(self):
+        self.ok = False
+        self.mag = None
+        try:
+            mag = ctypes.windll.Magnification
+            mag.MagInitialize.restype = ctypes.c_int
+            mag.MagUninitialize.restype = ctypes.c_int
+            mag.MagSetFullscreenColorEffect.restype = ctypes.c_int
+            mag.MagSetFullscreenColorEffect.argtypes = [ctypes.POINTER(MAGCOLOREFFECT)]
+            self.mag = mag
+        except Exception:
+            self.mag = None
+
+    def _ensure_init(self):
+        # lazy + repeatable on purpose: the first attempt can land before the window is
+        # fully composited by DWM, and conditions like a locked session are temporary,
+        # so every call gets a fresh try instead of giving up after the first failure
+        if self.ok or not self.mag:
+            return self.ok
+        try:
+            self.ok = bool(self.mag.MagInitialize())
+        except Exception:
+            self.ok = False
+        return self.ok
+
+    def retry(self):
+        self.ok = False
+        return self._ensure_init()
+
+    def set(self, m, off):
+        if not self._ensure_init():
+            return False
+        t = [[m[0][i], m[1][i], m[2][i], 0, 0] for i in range(3)]
+        t += [[0, 0, 0, 1, 0], [off[0], off[1], off[2], 0, 1]]
+        e = MAGCOLOREFFECT()
+        for i in range(5):
+            for j in range(5):
+                e.transform[i][j] = t[i][j]
+        try:
+            ok = bool(self.mag.MagSetFullscreenColorEffect(ctypes.byref(e)))
+        except Exception:
+            ok = False
+        if not ok:
+            self.ok = False   # something broke the session (e.g. a lock) - re-init next time
+        return ok
+
+    def shutdown(self):
+        if self.ok:
+            self.set(*IDENTITY)
+            try:
+                self.mag.MagUninitialize()
+            except Exception:
+                pass
+
+
+# ------------------------------------------------------------ custom widgets
+class SegBar(tk.Canvas):
+    """Segmented gauge."""
+    def __init__(self, master, segs=26, **kw):
+        super().__init__(master, height=14, bg=PANEL, highlightthickness=0, **kw)
+        self.segs, self.pct = segs, 0
+        self.bind("<Configure>", lambda e: self.draw())
+
+    def set(self, pct):
+        self.pct = pct
+        self.draw()
+
+    def draw(self):
+        self.delete("all")
+        w, h, gap = self.winfo_width(), self.winfo_height(), 2
+        sw = (w - gap * (self.segs - 1)) / self.segs
+        lit = round(self.segs * self.pct / 100)
+        col = ALERT if self.pct >= 85 else ACCENT
+        for i in range(self.segs):
+            x = i * (sw + gap)
+            self.create_rectangle(x, 0, x + sw, h, fill=col if i < lit else EMPTY, outline="")
+
+
+class Graph(tk.Canvas):
+    """Rolling CPU / memory history."""
+    def __init__(self, master, **kw):
+        super().__init__(master, height=140, bg=PANEL, highlightthickness=0, **kw)
+        self.series = {"CPU": (ACCENT, deque([0] * 60, maxlen=60)),
+                       "MEM": (LINE2, deque([0] * 60, maxlen=60))}
+
+    def push(self, cpu, mem):
+        self.series["CPU"][1].append(cpu)
+        self.series["MEM"][1].append(mem)
+        self.draw()
+
+    def draw(self):
+        self.delete("all")
+        w, h = self.winfo_width(), self.winfo_height()
+        for q in (25, 50, 75):
+            self.create_line(0, h - h * q / 100, w, h - h * q / 100, fill=EMPTY)
+        for col, d in self.series.values():
+            pts = []
+            for i, v in enumerate(d):
+                pts += [i * w / (len(d) - 1), h - 3 - (h - 6) * v / 100]
+            self.create_line(*pts, fill=col, width=2)
+
+
+class Toggle(ctk.CTkButton):
+    """Square ON / OFF toggle."""
+    def __init__(self, master, on=True, command=None, **kw):
+        self.is_on, self.on_flip = on, command
+        super().__init__(master, text="", width=56, height=24, corner_radius=0, border_width=1,
+                         font=MONO_S, command=self._flip, **kw)
+        self._paint()
+
+    def _paint(self):
+        on = self.is_on
+        self.configure(text="ON" if on else "OFF", fg_color=ACCENT if on else PANEL,
+                       hover_color="#ff9040" if on else EMPTY, text_color="#000000" if on else MUTED,
+                       border_color=ACCENT if on else BORDER)
+
+    def _flip(self):
+        self.is_on = not self.is_on
+        self._paint()
+        if self.on_flip:
+            self.on_flip(self.is_on)
+
+    def get(self):
+        return self.is_on
+
+
+def button(parent, text, primary=False, **kw):
+    if primary:
+        return ctk.CTkButton(parent, text=text, corner_radius=0, height=34, font=MONO_B,
+                             fg_color=ACCENT, hover_color="#ff9040", text_color="#000000", **kw)
+    return ctk.CTkButton(parent, text=text, corner_radius=0, height=34, font=MONO, border_width=1,
+                         border_color=BORDER, fg_color="transparent", hover_color=EMPTY,
+                         text_color=TEXT, **kw)
+
+
+def checkbox(parent, text, **kw):
+    return ctk.CTkCheckBox(parent, text=text, corner_radius=0, border_width=1, font=MONO,
+                           fg_color=ACCENT, hover_color=ACCENT, border_color=MUTED,
+                           checkmark_color="#000000", text_color=TEXT, **kw)
+
+
+def field(parent, placeholder=""):
+    return ctk.CTkEntry(parent, corner_radius=0, border_width=1, border_color=BORDER, fg_color=EMPTY,
+                        text_color=TEXT, font=MONO, height=30, placeholder_text=placeholder,
+                        placeholder_text_color=MUTED)
+
+
+# ------------------------------------------------------------ app
+class App(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        self.title(f"{APP_NAME} {APP_VERSION}")
+        self.geometry("1060x700")
+        self.minsize(1000, 620)
+        self.configure(fg_color=BG)
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+        try:
+            self.iconbitmap(resource_path("spaceflex.ico"))
+        except Exception:
+            pass
+        self.prev_plan = None
+        self.bench_cells = []
+        self._closing = False
+        self.settings = load_settings()
+        if "first_run" not in self.settings:
+            self.settings["first_run"] = time.time()
+            try:
+                save_settings(self.settings)
+            except OSError:
+                pass
+        self.lic = load_license()
+        self.access = self.compute_access()
+        self._upd_busy = False
+        self.update_info = None
+        self.dv = {**DISPLAY_DEFAULTS, **self.settings.get("display", {}).get("values", {})}
+        self.effect = ColorEffect()
+        self._dj = self._sj = None
+        self.after_img = None
+
+        side = ctk.CTkFrame(self, width=210, corner_radius=0, fg_color=PANEL,
+                            border_width=1, border_color=BORDER)
+        side.grid(row=0, column=0, sticky="ns")
+        side.pack_propagate(False)
+        ctk.CTkLabel(side, text=APP_NAME.upper(), font=("Consolas", 22, "bold"),
+                     text_color=TEXT).pack(anchor="w", padx=20, pady=(26, 0))
+        tag = ctk.CTkFrame(side, fg_color="transparent")
+        tag.pack(anchor="w", padx=20, pady=(0, 28))
+        self.pulse_dot = tk.Canvas(tag, width=8, height=8, bg=PANEL, highlightthickness=0)
+        self.pulse_dot.pack(side="left", pady=1)
+        self.pulse_id = self.pulse_dot.create_oval(1, 1, 7, 7, fill=ACCENT, outline="")
+        self.pulse_on = True
+        ctk.CTkLabel(tag, text=" SYSTEM CONTROL", font=MONO_S, text_color=ACCENT).pack(side="left")
+
+        self.pages, self.nav = {}, {}
+        builders = {"OVERVIEW": self.pg_overview, "GAME MODE": self.pg_game,
+                    "PROFILES": self.pg_profiles, "DISPLAY": self.pg_display,
+                    "NETWORK": self.pg_network, "DISK": self.pg_disk,
+                    "CLEANER": self.pg_clean, "BACKGROUND": self.pg_background,
+                    "STARTUP": self.pg_start, "LICENSE": self.pg_license}
+        if devtools_enabled():
+            builders["DEV TOOLS"] = self.pg_dev
+        for i, (name, build) in enumerate(builders.items(), 1):
+            if name in ("GAME MODE", "PROFILES", "DISPLAY", "NETWORK", "DISK", "LICENSE",
+                        "DEV TOOLS"):
+                page = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0,
+                                              scrollbar_fg_color=BG, scrollbar_button_color=BORDER,
+                                              scrollbar_button_hover_color=MUTED)
+            else:
+                page = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
+            self.pages[name] = page
+            build(page)
+            row = ctk.CTkFrame(side, fg_color="transparent", corner_radius=0, height=40)
+            row.pack(fill="x")
+            strip = ctk.CTkFrame(row, width=3, height=40, corner_radius=0, fg_color=PANEL)
+            strip.pack(side="left", fill="y")
+            b = ctk.CTkButton(row, text=f"{i:02d}   {name}", anchor="w", height=40, corner_radius=0,
+                              font=MONO, fg_color="transparent", hover_color=EMPTY, text_color=MUTED,
+                              command=lambda n=name: self.show(n))
+            b.pack(side="left", fill="x", expand=True)
+            self.nav[name] = (b, strip)
+
+        self.refresh_nav_locks()
+        bar = ctk.CTkFrame(self, height=26, corner_radius=0, fg_color="#07090b")
+        bar.grid(row=1, column=0, columnspan=2, sticky="ew")
+        self.status = ctk.CTkLabel(bar, text="", font=MONO_S, text_color=MUTED)
+        self.status.pack(side="left", padx=14)
+        self.upd_lbl = ctk.CTkLabel(bar, text="", font=MONO_S, text_color=ACCENT, cursor="hand2")
+        self.upd_lbl.pack(side="right", padx=(0, 10))
+        self.upd_lbl.bind("<Button-1>", lambda e: self.install_update())
+        self.clock = ctk.CTkLabel(bar, text="", font=MONO_S, text_color=ACCENT)
+        self.clock.pack(side="right", padx=14)
+
+        self.show("OVERVIEW")
+        self.after(400, self.tick)
+        self.after(500, self.pulse)
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.after(900, lambda: self.refresh_display(save=False))
+        self.after(1400, self.check_license)
+        if UPDATE_CONFIG["check_on_start"]:
+            self.after(3500, self.check_updates)
+        if "--minimized" in sys.argv:
+            self.after(300, self.iconify)
+        else:
+            self.boot_sequence()
+
+    def pulse(self):
+        self.pulse_on = not self.pulse_on
+        self.pulse_dot.itemconfig(self.pulse_id, fill=ACCENT if self.pulse_on else EMPTY)
+        self.after(650, self.pulse)
+
+    def boot_sequence(self):
+        ov = ctk.CTkFrame(self, fg_color=BG, corner_radius=0)
+        ov.place(x=0, y=0, relwidth=1, relheight=1)
+        lbl = ctk.CTkLabel(ov, text="", font=MONO, text_color=ACCENT, justify="left")
+        lbl.place(relx=0.5, rely=0.5, anchor="center")
+        lines = ["INITIALIZING " + APP_NAME.upper() + " CORE...", "LOADING TELEMETRY DRIVERS...",
+                 "CALIBRATING DISPLAY MATRIX...", "LINKING GAME MODE SERVICES...",
+                 APP_NAME.upper() + " " + APP_VERSION + " READY"]
+
+        def step(i=0, acc=""):
+            if i < len(lines):
+                acc = acc + ("\n" if acc else "") + "> " + lines[i]
+                lbl.configure(text=acc)
+                self.after(200, lambda: step(i + 1, acc))
+            else:
+                self.after(350, ov.destroy)
+        step()
+
+    def safe_after(self, func):
+        # background threads call this instead of self.after(0, ...) so a thread
+        # that finishes after the window has started closing can't raise
+        # "main thread is not in main loop"
+        if self._closing:
+            return
+        try:
+            self.after(0, func)
+        except RuntimeError:
+            pass
+
+    def show(self, name):
+        if name != "LICENSE" and name in PREMIUM_PAGES and self.access == "expired":
+            if hasattr(self, "lic_notice"):
+                self.refresh_access()
+                self.lic_notice.configure(
+                    text=f"{name} IS PART OF THE FULL VERSION - ENTER YOUR LICENSE KEY BELOW.")
+            name = "LICENSE"
+        for n, p in self.pages.items():
+            p.grid_forget()
+            b, strip = self.nav[n]
+            on = n == name
+            b.configure(text_color=TEXT if on else MUTED, fg_color=EMPTY if on else "transparent")
+            strip.configure(fg_color=ACCENT if on else PANEL)
+        self.pages[name].grid(row=0, column=1, sticky="nsew")
+        if name == "BACKGROUND" and hasattr(self, "bg_list"):
+            self.refresh_background()
+
+    def head(self, fr, title, sub):
+        ctk.CTkLabel(fr, text=title, font=("Consolas", 22, "bold"), text_color=TEXT).pack(
+            anchor="w", padx=26, pady=(24, 0))
+        ctk.CTkLabel(fr, text=sub, font=MONO_S, text_color=MUTED).pack(anchor="w", padx=26, pady=(2, 14))
+
+    def panel(self, parent, title, pack=True):
+        f = ctk.CTkFrame(parent, corner_radius=0, fg_color=PANEL, border_width=1, border_color=BORDER)
+        head = ctk.CTkFrame(f, fg_color="transparent")
+        head.pack(fill="x", padx=14, pady=(10, 0))
+        ctk.CTkLabel(head, text="▸", font=MONO_S, text_color=ACCENT).pack(side="left")
+        ctk.CTkLabel(head, text=" " + title.upper(), font=MONO_S, text_color=MUTED).pack(side="left")
+        ctk.CTkFrame(f, height=1, corner_radius=0, fg_color=BORDER).pack(fill="x", padx=14, pady=(6, 6))
+        if pack:
+            f.pack(fill="x", padx=26, pady=5)
+        return f
+
+    # ---- overview
+    def pg_overview(self, fr):
+        self.head(fr, "OVERVIEW", "LIVE SYSTEM TELEMETRY")
+        row = ctk.CTkFrame(fr, fg_color="transparent")
+        row.pack(fill="x", padx=21)
+        self.gauge = {}
+        for n in ("CPU", "MEMORY", "DISK"):
+            p = self.panel(row, n, pack=False)
+            p.pack(side="left", expand=True, fill="x", padx=5)
+            v = ctk.CTkLabel(p, text="0%", font=("Consolas", 30, "bold"), text_color=TEXT)
+            v.pack(anchor="w", padx=14)
+            bar = SegBar(p)
+            bar.pack(fill="x", padx=14, pady=(2, 6))
+            d = ctk.CTkLabel(p, text="", font=MONO_S, text_color=MUTED)
+            d.pack(anchor="w", padx=14, pady=(0, 12))
+            self.gauge[n] = (v, bar, d)
+
+        row2 = ctk.CTkFrame(fr, fg_color="transparent")
+        row2.pack(fill="x", padx=21)
+        p = self.panel(row2, "System info", pack=False)
+        p.pack(side="left", expand=True, fill="both", padx=5)
+        info = ctk.CTkFrame(p, fg_color="transparent")
+        info.pack(fill="x", padx=14, pady=(0, 12))
+        self.gpu_lbl = None
+        for label, val in (("HOST", socket.gethostname()),
+                           ("OS", f"{platform.system()} {platform.release()}"),
+                           ("CPU", (platform.processor() or "UNKNOWN")[:34])):
+            r = ctk.CTkFrame(info, fg_color="transparent")
+            r.pack(fill="x", pady=1)
+            ctk.CTkLabel(r, text=label, font=MONO_S, text_color=MUTED, width=56, anchor="w").pack(side="left")
+            ctk.CTkLabel(r, text=val, font=MONO, text_color=TEXT, anchor="w").pack(side="left")
+        r = ctk.CTkFrame(info, fg_color="transparent")
+        r.pack(fill="x", pady=1)
+        ctk.CTkLabel(r, text="GPU", font=MONO_S, text_color=MUTED, width=56, anchor="w").pack(side="left")
+        self.gpu_lbl = ctk.CTkLabel(r, text="DETECTING...", font=MONO, text_color=TEXT, anchor="w")
+        self.gpu_lbl.pack(side="left")
+        threading.Thread(target=self._detect_gpu, daemon=True).start()
+        self.after(6000, self._gpu_watchdog)
+
+        p = self.panel(row2, "RAM optimizer", pack=False)
+        p.pack(side="left", expand=True, fill="both", padx=5)
+        r = ctk.CTkFrame(p, fg_color="transparent")
+        r.pack(fill="x", padx=14, pady=(0, 6))
+        button(r, "OPTIMIZE RAM", primary=True, width=150, command=self.optimize_ram).pack(anchor="w")
+        self.ram_status = ctk.CTkLabel(p, text="TRIMS IDLE MEMORY BACK TO WINDOWS", font=MONO_S,
+                                       text_color=MUTED, wraplength=220, justify="left")
+        self.ram_status.pack(anchor="w", padx=14, pady=(2, 14))
+
+        p = self.panel(fr, "History   [ amber = CPU   steel = memory ]")
+        self.graph = Graph(p)
+        self.graph.pack(fill="x", padx=14, pady=(0, 14))
+
+        p = self.panel(fr, "Top memory consumers")
+        self.toprows = []
+        for _ in range(5):
+            r = ctk.CTkFrame(p, fg_color="transparent")
+            r.pack(fill="x", padx=14)
+            a = ctk.CTkLabel(r, text="", font=MONO, text_color=TEXT, anchor="w")
+            a.pack(side="left")
+            b = ctk.CTkLabel(r, text="", font=MONO, text_color=ACCENT, anchor="e")
+            b.pack(side="right")
+            self.toprows.append((a, b))
+        ctk.CTkLabel(p, text="").pack(pady=2)
+
+    def _detect_gpu(self):
+        try:
+            name = gpu_name()
+        except Exception:
+            name = "UNKNOWN"
+        self.safe_after(lambda: self.gpu_lbl.configure(text=name[:34]))
+
+    def _gpu_watchdog(self):
+        # belt and braces: if detection is somehow still running after 6s, stop waiting on it
+        if not self._closing and self.gpu_lbl.cget("text") == "DETECTING...":
+            self.gpu_lbl.configure(text="UNKNOWN")
+
+    def optimize_ram(self):
+        self.ram_status.configure(text="OPTIMIZING...")
+        threading.Thread(target=self._ram_worker, daemon=True).start()
+
+    def _ram_worker(self):
+        n, freed = trim_ram()
+        if n:
+            text = f"TRIMMED {n} PROCESSES - FREED ABOUT {fmt(max(freed, 0))}"
+        else:
+            text = "NOTHING TRIMMED - TRY RUNNING AS ADMINISTRATOR"
+        self.safe_after(lambda: self.ram_status.configure(text=text))
+
+    def tick(self):
+        if self.access in ("trial", "expired"):
+            new = self.compute_access()
+            if new != self.access:
+                self.refresh_access()
+        cpu, mem = psutil.cpu_percent(), psutil.virtual_memory()
+        try:
+            disk = psutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\" if os.name == "nt" else "/")
+        except Exception:
+            disk = None
+        data = {"CPU": (cpu, f"{psutil.cpu_count()} THREADS"),
+                "MEMORY": (mem.percent, f"{fmt(mem.used)} / {fmt(mem.total)}")}
+        if disk:
+            data["DISK"] = (disk.percent, f"{fmt(disk.free)} FREE")
+        self.flash = not getattr(self, "flash", False)
+        for n, (pct, txt) in data.items():
+            v, bar, d = self.gauge[n]
+            v.configure(text=f"{pct:.0f}%",
+                       text_color=(ALERT if (pct >= 90 and self.flash) else TEXT))
+            bar.set(pct)
+            d.configure(text=txt)
+        self.graph.push(cpu, mem.percent)
+        use = {}
+        for p in psutil.process_iter(["name", "memory_info"]):
+            try:
+                use[p.info["name"]] = use.get(p.info["name"], 0) + p.info["memory_info"].rss
+            except Exception:
+                pass
+        for (a, b), (n, r) in zip(self.toprows, sorted(use.items(), key=lambda x: -x[1])):
+            a.configure(text=n)
+            b.configure(text=fmt(r))
+        self.status.configure(text=f"{APP_NAME.upper()} {APP_VERSION}   |   CPU {cpu:.0f}%   |   "
+                                   f"MEM {mem.percent:.0f}%   |   ADMIN: {'YES' if is_admin() else 'NO'}"
+                                   f"   |   {self.access_label()}")
+        uptime = int(time.time() - psutil.boot_time())
+        self.clock.configure(text=f"{time.strftime('%H:%M:%S')}   |   UPTIME "
+                                   f"{uptime // 3600:02d}:{uptime % 3600 // 60:02d}")
+        self.after(2000, self.tick)
+
+    # ---- game mode
+    def pg_game(self, fr):
+        self.head(fr, "GAME MODE", "FREE RESOURCES BEFORE YOU PLAY. EVERYTHING IS REVERSIBLE.")
+        p = self.panel(fr, "System tweaks")
+        self.sw_plan = self._toggle_row(p, "High Performance power plan")
+        self.sw_gm = self._toggle_row(p, "Windows Game Mode")
+
+        p = self.panel(fr, "Close background apps  (save your work first)")
+        top = ctk.CTkFrame(p, fg_color="transparent")
+        top.pack(fill="x", padx=14)
+        button(top, "REFRESH", width=90, command=self.refresh_apps).pack(side="right")
+        self.app_frame = ctk.CTkScrollableFrame(p, height=110, fg_color="transparent", corner_radius=0)
+        self.app_frame.pack(fill="x", padx=8, pady=(4, 10))
+        self.app_vars = {}
+
+        row = ctk.CTkFrame(fr, fg_color="transparent")
+        row.pack(fill="x", padx=26, pady=8)
+        button(row, "ACTIVATE", primary=True, width=150, command=self.activate).pack(side="left")
+        button(row, "RESTORE", width=110, command=self.restore).pack(side="left", padx=10)
+        self.game_status = ctk.CTkLabel(row, text="", font=MONO_S, text_color=MUTED)
+        self.game_status.pack(side="left", padx=8)
+
+        p = self.panel(fr, "Boost a running game  (CPU priority: high)")
+        r = ctk.CTkFrame(p, fg_color="transparent")
+        r.pack(fill="x", padx=14, pady=(0, 14))
+        self.game_menu = ctk.CTkOptionMenu(r, values=["(refresh)"], width=300, corner_radius=0, font=MONO,
+                                           fg_color=EMPTY, button_color=BORDER, button_hover_color=MUTED,
+                                           dropdown_font=MONO, text_color=TEXT)
+        self.game_menu.pack(side="left")
+        button(r, "BOOST", primary=True, width=100, command=self.boost).pack(side="left", padx=10)
+        self.build_bench(fr)
+        self.refresh_apps()
+
+    def _toggle_row(self, parent, label):
+        r = ctk.CTkFrame(parent, fg_color="transparent")
+        r.pack(fill="x", padx=14, pady=(0, 10))
+        t = Toggle(r, on=True)
+        t.pack(side="left")
+        ctk.CTkLabel(r, text=label, font=MONO, text_color=TEXT).pack(side="left", padx=(12, 0))
+        return t
+
+    def refresh_apps(self):
+        for w in self.app_frame.winfo_children():
+            w.destroy()
+        self.app_vars, mem = {}, {}
+        for p in psutil.process_iter(["name", "memory_info"]):
+            try:
+                n = (p.info["name"] or "").lower()
+                mem[n] = mem.get(n, 0) + p.info["memory_info"].rss
+            except Exception:
+                pass
+        # same safe list as the BACKGROUND page, one row per app
+        by_label = stoppable_by_label()
+        found = scan_closeable()
+        for g in found:
+            cb = checkbox(self.app_frame, f"{g['label']}   {fmt(g['ram'])}")
+            cb.pack(anchor="w", pady=4, padx=6)
+            self.app_vars[g["label"]] = (cb, by_label.get(g["label"], []))
+        if not found:
+            ctk.CTkLabel(self.app_frame, text="NO KNOWN BACKGROUND APPS RUNNING",
+                         font=MONO_S, text_color=MUTED).pack(pady=12)
+        top = [n for n, _ in sorted(mem.items(), key=lambda x: -x[1])[:30]]
+        self.game_menu.configure(values=top or ["(none)"])
+        if top:
+            self.game_menu.set(top[0])
+
+    def activate(self):
+        close = [n for cb, names in self.app_vars.values() if cb.get() for n in names]
+        self.game_status.configure(text="MEASURING...")
+        self.start_boost(self.sw_plan.get(), self.sw_gm.get(), close)
+
+    def restore(self):
+        powercfg("/setactive", self.prev_plan or BALANCED)
+        self.game_status.configure(text="POWER PLAN RESTORED")
+
+    def boost(self):
+        name = self.game_menu.get()
+        hit = denied = 0
+        for p in psutil.process_iter(["name"]):
+            if (p.info["name"] or "").lower() == name.lower():
+                try:
+                    p.nice(psutil.HIGH_PRIORITY_CLASS)
+                    hit += 1
+                except psutil.AccessDenied:
+                    denied += 1
+                except Exception:
+                    pass
+        if hit:
+            text = f"{name.upper()} -> HIGH PRIORITY"
+        elif denied:
+            text = "ACCESS DENIED - GAME IS PROTECTED (ANTI-CHEAT?)"
+        else:
+            text = "PROCESS NOT FOUND - PRESS REFRESH"
+        self.game_status.configure(text=text)
+
+    # ---- benchmark + boost engine
+    def build_bench(self, parent):
+        p = self.panel(parent, "Benchmark  (before vs after)")
+        g = ctk.CTkFrame(p, fg_color="transparent")
+        g.pack(fill="x", padx=14, pady=(0, 12))
+        for c, h in enumerate(("", "BEFORE", "AFTER", "CHANGE")):
+            ctk.CTkLabel(g, text=h, font=MONO_S, text_color=MUTED, width=95 if c else 100,
+                         anchor="e" if c else "w").grid(row=0, column=c, pady=(0, 4))
+        cells = {}
+        for r, (key, label) in enumerate((("free", "FREE RAM"), ("cpu", "CPU LOAD"),
+                                          ("procs", "PROCESSES")), 1):
+            ctk.CTkLabel(g, text=label, font=MONO, text_color=TEXT, width=100, anchor="w").grid(
+                row=r, column=0, pady=2)
+            for c in (1, 2, 3):
+                lbl = ctk.CTkLabel(g, text="--", font=MONO, text_color=MUTED, width=95, anchor="e")
+                lbl.grid(row=r, column=c)
+                cells[(key, c)] = lbl
+        self.bench_cells.append(cells)
+
+    def show_bench(self, b, a):
+        rows = {"free": (fmt(b["free"]), fmt(a["free"]), a["free"] - b["free"], True),
+                "cpu": (f"{b['cpu']:.0f}%", f"{a['cpu']:.0f}%", a["cpu"] - b["cpu"], False),
+                "procs": (str(b["procs"]), str(a["procs"]), a["procs"] - b["procs"], False)}
+        for cells in self.bench_cells:
+            for key, (bt, at, d, higher_better) in rows.items():
+                if key == "free":
+                    dt = ("+" if d >= 0 else "-") + fmt(abs(d))
+                elif key == "cpu":
+                    dt = f"{d:+.0f}%"
+                else:
+                    dt = f"{d:+d}"
+                good = d > 0 if higher_better else d < 0
+                color = MUTED if d == 0 else (ACCENT if good else ALERT)
+                cells[(key, 1)].configure(text=bt)
+                cells[(key, 2)].configure(text=at)
+                cells[(key, 3)].configure(text=dt, text_color=color)
+
+    def notify(self, text):
+        for lbl in (self.game_status, self.pf_status):
+            lbl.configure(text=text)
+
+    def start_boost(self, plan, gm, close, launch=None, proc=None):
+        threading.Thread(target=self._boost_worker, args=(plan, gm, close, launch, proc),
+                         daemon=True).start()
+
+    def _boost_worker(self, plan, gm, close, launch, proc):
+        before = snapshot()
+        msgs = []
+        if plan:
+            self.prev_plan = self.prev_plan or find_guid(powercfg("/getactivescheme").stdout)
+            msgs.append("POWER PLAN OK" if set_high_performance() else "POWER PLAN UNCHANGED")
+        if gm and winreg:
+            set_windows_game_mode(True)
+            msgs.append("GAME MODE ON")
+        closed = close_processes(set(close))
+        if closed:
+            msgs.append(f"{closed} PROCESSES CLOSED")
+        time.sleep(3)
+        after = snapshot()                      # measured before the game starts, so it is a fair comparison
+        self.safe_after(lambda: self.show_bench(before, after))
+        if launch:
+            try:
+                os.startfile(launch)
+                msgs.append("GAME LAUNCHED")
+            except Exception:
+                msgs.append("LAUNCH FAILED")
+        text = "  ".join(msgs) or "NOTHING SELECTED"
+        self.safe_after(lambda: self.notify(text))
+        if proc:
+            for _ in range(45):                 # wait up to ~90 s for the game to appear
+                if set_priority(proc):
+                    done = text + f"  {proc.upper()} -> HIGH PRIORITY"
+                    self.safe_after(lambda: self.notify(done))
+                    break
+                time.sleep(2)
+            else:
+                miss = text + "  PRIORITY NOT SET (GAME NOT FOUND OR PROTECTED)"
+                self.safe_after(lambda: self.notify(miss))
+        self.safe_after(self.refresh_apps)
+
+    # ---- profiles
+    def pg_profiles(self, fr):
+        self.head(fr, "PROFILES", "ONE-CLICK SETUPS PER GAME. SAVED ON THIS PC.")
+        self.profiles = load_profiles()
+        p = self.panel(fr, "Saved profiles")
+        self.pf_list = ctk.CTkFrame(p, fg_color="transparent")
+        self.pf_list.pack(fill="x", padx=14, pady=(0, 6))
+        self.pf_status = ctk.CTkLabel(p, text="", font=MONO_S, text_color=MUTED)
+        self.pf_status.pack(anchor="w", padx=14, pady=(0, 10))
+
+        p = self.panel(fr, "New profile")
+        body = ctk.CTkFrame(p, fg_color="transparent")
+        body.pack(fill="x", padx=14, pady=(0, 10))
+        body.grid_columnconfigure(1, weight=1)
+        labels = ("TEMPLATE", "NAME", "GAME PROCESS", "LAUNCH (OPTIONAL)")
+        for i, t in enumerate(labels):
+            ctk.CTkLabel(body, text=t, font=MONO_S, text_color=MUTED, width=140, anchor="w").grid(
+                row=i, column=0, pady=4)
+        self.pf_tpl = ctk.CTkOptionMenu(body, values=["Custom"] + list(TEMPLATES), corner_radius=0,
+                                        font=MONO, dropdown_font=MONO, fg_color=EMPTY,
+                                        button_color=BORDER, button_hover_color=MUTED,
+                                        text_color=TEXT, command=self.apply_template)
+        self.pf_tpl.grid(row=0, column=1, sticky="w", pady=4)
+        self.pf_name = field(body, "e.g. Fortnite")
+        self.pf_name.grid(row=1, column=1, sticky="ew", pady=4)
+        self.pf_proc = field(body, "process name from Task Manager, e.g. game.exe")
+        self.pf_proc.grid(row=2, column=1, sticky="ew", pady=4)
+        self.pf_path = field(body, "game .exe, shortcut or launcher link")
+        self.pf_path.grid(row=3, column=1, sticky="ew", pady=4)
+        button(body, "BROWSE", width=90, command=self.browse_game).grid(row=3, column=2, padx=(8, 0))
+
+        self.pf_plan = self._toggle_row(p, "High Performance power plan")
+        self.pf_gm = self._toggle_row(p, "Windows Game Mode")
+        self.pf_boost = self._toggle_row(p, "Set game to high CPU priority")
+        ctk.CTkLabel(p, text="CLOSE THESE APPS ON LAUNCH", font=MONO_S, text_color=MUTED).pack(
+            anchor="w", padx=14, pady=(4, 4))
+        grid = ctk.CTkScrollableFrame(p, height=150, fg_color="transparent", corner_radius=0,
+                                      scrollbar_fg_color=BG, scrollbar_button_color=BORDER,
+                                      scrollbar_button_hover_color=MUTED)
+        grid.pack(fill="x", padx=8, pady=(0, 10))
+        self.pf_close = {}
+        by_label = stoppable_by_label()
+        for i, label in enumerate(sorted(by_label)):
+            cb = checkbox(grid, label)
+            cb.grid(row=i // 3, column=i % 3, sticky="w", padx=(6, 24), pady=3)
+            self.pf_close[label] = (cb, by_label[label])
+        row = ctk.CTkFrame(p, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(0, 14))
+        button(row, "SAVE PROFILE", primary=True, width=160, command=self.save_profile).pack(side="left")
+
+        self.build_bench(fr)
+        self.render_profiles()
+
+    def apply_template(self, choice):
+        proc = TEMPLATES.get(choice)
+        if proc:
+            for e, v in ((self.pf_name, choice), (self.pf_proc, proc)):
+                e.delete(0, "end")
+                e.insert(0, v)
+
+    def browse_game(self):
+        path = filedialog.askopenfilename(title="Select game or shortcut")
+        if path:
+            self.pf_path.delete(0, "end")
+            self.pf_path.insert(0, path)
+            if not self.pf_proc.get().strip() and path.lower().endswith(".exe"):
+                self.pf_proc.insert(0, os.path.basename(path))
+
+    def save_profile(self):
+        name, proc = self.pf_name.get().strip(), self.pf_proc.get().strip()
+        if not name or not proc:
+            messagebox.showinfo(APP_NAME, "A profile needs a name and a game process name.")
+            return
+        self.profiles.append({"name": name, "process": proc, "path": self.pf_path.get().strip(),
+                              "plan": self.pf_plan.get(), "gamemode": self.pf_gm.get(),
+                              "boost": self.pf_boost.get(),
+                              "close": [n for cb, names in self.pf_close.values()
+                                        if cb.get() for n in names]})
+        save_profiles(self.profiles)
+        for e in (self.pf_name, self.pf_proc, self.pf_path):
+            e.delete(0, "end")
+        self.render_profiles()
+
+    def render_profiles(self):
+        for w in self.pf_list.winfo_children():
+            w.destroy()
+        if not self.profiles:
+            ctk.CTkLabel(self.pf_list, text="NO PROFILES YET - CREATE ONE BELOW",
+                         font=MONO_S, text_color=MUTED).pack(anchor="w", pady=8)
+        for i, pf in enumerate(self.profiles):
+            r = ctk.CTkFrame(self.pf_list, fg_color="transparent")
+            r.pack(fill="x", pady=4)
+            ctk.CTkLabel(r, text=pf["name"].upper(), font=MONO_B, text_color=TEXT).pack(side="left")
+            ctk.CTkLabel(r, text=f"   {pf['process']}", font=MONO_S, text_color=MUTED).pack(side="left")
+            button(r, "DELETE", width=80, command=lambda i=i: self.delete_profile(i)).pack(side="right")
+            button(r, "LAUNCH", primary=True, width=90,
+                   command=lambda pf=pf: self.launch_profile(pf)).pack(side="right", padx=8)
+
+    def delete_profile(self, i):
+        self.profiles.pop(i)
+        save_profiles(self.profiles)
+        self.render_profiles()
+
+    def launch_profile(self, pf):
+        if pf["close"] and not messagebox.askyesno(
+                APP_NAME, "This will close:\n\n" + "\n".join(pf["close"]) + "\n\nSave your work first. Continue?"):
+            return
+        self.notify("MEASURING...")
+        self.start_boost(pf["plan"], pf["gamemode"], pf["close"], pf.get("path") or None,
+                         pf["process"] if pf["boost"] else None)
+
+    # ---- network
+    def pg_network(self, fr):
+        self.head(fr, "NETWORK", "CLEAR STALE DNS AND CHECK YOUR CONNECTION QUALITY")
+        p = self.panel(fr, "DNS cache")
+        r = ctk.CTkFrame(p, fg_color="transparent")
+        r.pack(fill="x", padx=14, pady=(0, 12))
+        button(r, "FLUSH DNS", primary=True, width=140, command=self.do_flush).pack(side="left")
+        self.dns_status = ctk.CTkLabel(r, text="CLEARS CACHED LOOKUPS - FIXES STALE OR BROKEN ADDRESSES",
+                                       font=MONO_S, text_color=MUTED)
+        self.dns_status.pack(side="left", padx=12)
+
+        p = self.panel(fr, "Ping test")
+        r = ctk.CTkFrame(p, fg_color="transparent")
+        r.pack(fill="x", padx=14, pady=(0, 10))
+        self.ping_host = field(r, "extra host to test, e.g. a game server (optional)")
+        self.ping_host.pack(side="left", fill="x", expand=True)
+        self.ping_btn = button(r, "RUN TEST", primary=True, width=120, command=self.run_ping)
+        self.ping_btn.pack(side="left", padx=(10, 0))
+        self.ping_grid = ctk.CTkFrame(p, fg_color="transparent")
+        self.ping_grid.pack(fill="x", padx=14, pady=(0, 6))
+        self.ping_sum = ctk.CTkLabel(p, text="", font=MONO_S, text_color=MUTED)
+        self.ping_sum.pack(anchor="w", padx=14, pady=(0, 12))
+        self.draw_ping([])
+
+    def do_flush(self):
+        self.dns_status.configure(text="FLUSHING...", text_color=MUTED)
+
+        def work():
+            try:
+                ok = subprocess.run(["ipconfig", "/flushdns"], capture_output=True, text=True,
+                                    creationflags=NOWIN).returncode == 0
+            except Exception:
+                ok = False
+            msg = "DNS CACHE CLEARED" if ok else "FAILED - RUN AS ADMINISTRATOR"
+            self.safe_after(lambda: self.dns_status.configure(text=msg, text_color=ACCENT if ok else ALERT))
+        threading.Thread(target=work, daemon=True).start()
+
+    def run_ping(self):
+        targets = list(PING_TARGETS)
+        extra = self.ping_host.get().strip()
+        if extra:
+            host, _, port = extra.partition(":")
+            targets.append((host[:14].upper(), host, int(port) if port.isdigit() else 443))
+        self.ping_btn.configure(state="disabled")
+        self.ping_sum.configure(text="TESTING... ABOUT 5 SECONDS", text_color=MUTED)
+        threading.Thread(target=self._ping_worker, args=(targets,), daemon=True).start()
+
+    def _ping_worker(self, targets):
+        with ThreadPoolExecutor(max_workers=len(targets)) as ex:
+            stats = list(ex.map(lambda t: tcp_ping(t[1], t[2]), targets))
+        self.safe_after(lambda: self.draw_ping([(t[0], st) for t, st in zip(targets, stats)]))
+
+    def draw_ping(self, results):
+        for w in self.ping_grid.winfo_children():
+            w.destroy()
+        widths = (120, 70, 70, 70, 70, 60, 100)
+        for c, (h, w) in enumerate(zip(("TARGET", "AVG", "MIN", "MAX", "JITTER", "LOSS", "RATING"), widths)):
+            ctk.CTkLabel(self.ping_grid, text=h, font=MONO_S, text_color=MUTED, width=w,
+                         anchor="w" if c in (0, 6) else "e").grid(row=0, column=c, pady=(0, 4))
+        best = None
+        for r, (label, st) in enumerate(results, 1):
+            if st["avg"] is None:
+                vals, rating, color = ["--", "--", "--", "--"], "OFFLINE", ALERT
+            else:
+                a = st["avg"]
+                vals = [f"{a:.0f} ms", f"{st['min']:.0f} ms", f"{st['max']:.0f} ms", f"{st['jitter']:.0f} ms"]
+                rating, color = (("EXCELLENT", ACCENT) if a < 30 else ("GOOD", ACCENT) if a < 60 else
+                                 ("FAIR", MUTED) if a < 100 else ("POOR", ALERT))
+                if best is None or a < best[1]:
+                    best = (label, a)
+            cells = [label] + vals + [f"{st['loss']:.0f}%", rating]
+            for c, (txt, w) in enumerate(zip(cells, widths)):
+                ctk.CTkLabel(self.ping_grid, text=txt, font=MONO, width=w,
+                             text_color=color if c == 6 else TEXT,
+                             anchor="w" if c in (0, 6) else "e").grid(row=r, column=c, pady=2)
+        if results:
+            self.ping_sum.configure(
+                text=(f"BEST ROUTE: {best[0]} AT {best[1]:.0f} ms" if best else
+                      "NO RESPONSE - CHECK YOUR CONNECTION OR FIREWALL"), text_color=TEXT)
+        self.ping_btn.configure(state="normal")
+
+    # ---- display tuning
+    def pg_display(self, fr):
+        self.head(fr, "DISPLAY", "LIVE SCREEN COLOR GRADING - WORKS ON ANY GRAPHICS CARD")
+
+        p = self.panel(fr, "Preview")
+        self.base, self.using_photo = load_base_scene(PW, PH)
+        self.pv = tk.Canvas(p, width=PW, height=PH, bg=PANEL, highlightthickness=0,
+                            cursor="sb_h_double_arrow")
+        self.pv.pack(padx=14, pady=(0, 4))
+        self.pv_img = self.pv.create_image(0, 0, anchor="nw")
+        self.pv_line = self.pv.create_line(0, 0, 0, PH, fill=TEXT, width=2)
+        self.pv_handle = self.pv.create_oval(0, 0, 0, 0, fill=BG, outline=TEXT, width=2)
+        self.pv_arrows = self.pv.create_text(0, 0, text="<>", fill=TEXT, font=MONO_S)
+        self.pv.create_rectangle(10, 10, 76, 30, fill=BG, outline=BORDER)
+        self.pv.create_text(43, 20, text="BEFORE", fill=TEXT, font=MONO_S)
+        self.pv.create_rectangle(PW - 76, 10, PW - 10, 30, fill=ACCENT, outline=ACCENT)
+        self.pv.create_text(PW - 43, 20, text="AFTER", fill="#000000", font=MONO_S)
+        self.split = 0.5
+        self.pv.bind("<Button-1>", self.drag_split)
+        self.pv.bind("<B1-Motion>", self.drag_split)
+        foot = ctk.CTkFrame(p, fg_color="transparent")
+        foot.pack(fill="x", padx=14, pady=(4, 12))
+        ctk.CTkLabel(foot, text="DRAG TO COMPARE BEFORE AND AFTER", font=MONO_S,
+                     text_color=MUTED).pack(side="left")
+        src_text = ("USING YOUR OWN preview.jpg" if self.using_photo else
+                    "SAMPLE SCENE - DROP A PHOTO NAMED preview.jpg NEXT TO SPACEFLEX TO USE YOUR OWN")
+        ctk.CTkLabel(foot, text=src_text, font=MONO_S, text_color=MUTED).pack(side="right")
+
+        p = self.panel(fr, "Presets")
+        row = ctk.CTkFrame(p, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(0, 12))
+        self.thumbs = []
+        small = self.base.resize((108, 62))
+        for name, vals in DISPLAY_PRESETS.items():
+            m, off = color_matrix({**DISPLAY_DEFAULTS, **vals})
+            ph = ImageTk.PhotoImage(process(small, m, off))
+            self.thumbs.append(ph)
+            cell = ctk.CTkFrame(row, fg_color="transparent")
+            cell.pack(side="left", padx=(0, 10))
+            im = tk.Label(cell, image=ph, bd=1, bg=PANEL, highlightthickness=1,
+                          highlightbackground=BORDER, cursor="hand2")
+            im.pack()
+            lb = ctk.CTkLabel(cell, text=name.upper(), font=MONO_S, text_color=MUTED)
+            lb.pack(pady=(3, 0))
+            for w in (im, lb):
+                w.bind("<Button-1>", lambda e, v=vals: self.apply_preset(v))
+
+        p = self.panel(fr, "Controls")
+        row = ctk.CTkFrame(p, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(0, 6))
+        d = self.settings.get("display", {})
+        self.display_on = Toggle(row, on=bool(d.get("apply", True)))
+        self.display_on.pack(side="left")
+        ctk.CTkLabel(row, text="APPLY TO SCREEN", font=MONO, text_color=TEXT).pack(
+            side="left", padx=(10, 24))
+        self.autostart = Toggle(row, on=bool(d.get("autostart", False)))
+        self.autostart.pack(side="left")
+        ctk.CTkLabel(row, text="START WITH WINDOWS", font=MONO, text_color=TEXT).pack(
+            side="left", padx=(10, 0))
+        row2 = ctk.CTkFrame(p, fg_color="transparent")
+        row2.pack(fill="x", padx=14, pady=(2, 6))
+        button(row2, "RESET TO NEUTRAL", width=170, command=self.reset_display).pack(side="left")
+        button(row2, "RETRY SCREEN EFFECT", width=170, command=self.retry_effect).pack(
+            side="left", padx=(8, 0))
+        self.fx_note = ctk.CTkLabel(p, text="", font=MONO_S, text_color=ALERT,
+                                    wraplength=600, justify="left")
+        self.fx_note.pack(anchor="w", padx=14, pady=(0, 2))
+        ctk.CTkLabel(p, text="KEEP SPACEFLEX OPEN OR MINIMIZED - COLORS RESET WHEN IT CLOSES",
+                     font=MONO_S, text_color=MUTED).pack(anchor="w", padx=14, pady=(0, 12))
+        self.display_on.on_flip = lambda st: self.refresh_display()
+        self.autostart.on_flip = self.set_autostart
+
+        p = self.panel(fr, "Adjust")
+        self.tab = ctk.CTkSegmentedButton(p, values=["COLOR", "TONE"], command=self.switch_tab,
+                                          corner_radius=0, font=MONO_S, selected_color=ACCENT,
+                                          selected_hover_color="#ff9040", unselected_color=EMPTY,
+                                          unselected_hover_color=BORDER, text_color=TEXT)
+        self.tab.pack(fill="x", padx=14, pady=(0, 2))
+        self.tab.set("COLOR")
+        ctk.CTkLabel(p, text="DOUBLE-CLICK A SLIDER TO RESET IT", font=MONO_S,
+                     text_color=MUTED).pack(anchor="w", padx=14, pady=(2, 8))
+        self.dsl = {}
+        self.tab_color = ctk.CTkFrame(p, fg_color="transparent")
+        self.tab_color.grid_columnconfigure((0, 1), weight=1)
+        self.tab_tone = ctk.CTkFrame(p, fg_color="transparent")
+        self.tab_tone.grid_columnconfigure((0, 1), weight=1)
+        for i, (key, label, lo, hi) in enumerate(SLIDERS_COLOR):
+            self.build_slider(self.tab_color, key, label, lo, hi).grid(
+                row=i // 2, column=i % 2, sticky="ew", padx=10, pady=6)
+        for i, (key, label, lo, hi) in enumerate(SLIDERS_TONE):
+            self.build_slider(self.tab_tone, key, label, lo, hi).grid(
+                row=i // 2, column=i % 2, sticky="ew", padx=10, pady=6)
+        self.tab_color.pack(fill="x", padx=4, pady=(0, 14))
+
+    def build_slider(self, parent, key, label, lo, hi):
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        top = ctk.CTkFrame(row, fg_color="transparent")
+        top.pack(fill="x")
+        ctk.CTkLabel(top, text=label, font=MONO_S, text_color=MUTED).pack(side="left")
+        val = ctk.CTkLabel(top, text=fmt_dv(key, self.dv[key]), font=MONO_S, text_color=ACCENT)
+        val.pack(side="right")
+        sl = ctk.CTkSlider(row, from_=lo, to=hi, height=14, corner_radius=0,
+                           button_corner_radius=0, button_length=8, fg_color=EMPTY,
+                           progress_color=ACCENT, button_color=TEXT, button_hover_color=ACCENT,
+                           command=lambda v, k=key: self.on_slider(k, v))
+        sl.pack(fill="x", pady=(3, 0))
+        sl.set(self.dv[key])
+        sl.bind("<Double-Button-1>", lambda e, k=key: self.reset_slider(k), add="+")
+        self.dsl[key] = (sl, val)
+        return row
+
+    def switch_tab(self, name):
+        for f in (self.tab_color, self.tab_tone):
+            f.pack_forget()
+        (self.tab_color if name == "COLOR" else self.tab_tone).pack(fill="x", padx=4, pady=(0, 14))
+
+    def retry_effect(self):
+        if self.effect.retry():
+            self.refresh_display()
+        else:
+            self.fx_note.configure(
+                text="STILL COULD NOT APPLY - THIS IS COMMON OVER REMOTE DESKTOP, IN A VIRTUAL "
+                     "MACHINE, OR WHILE THE SESSION IS LOCKED")
+
+    def set_slider(self, key, v):
+        sl, lbl = self.dsl[key]
+        sl.set(v)
+        self.dv[key] = v
+        lbl.configure(text=fmt_dv(key, v))
+
+    def on_slider(self, key, v):
+        self.set_slider(key, round(v))
+        self.schedule_display()
+
+    def reset_slider(self, key):
+        self.set_slider(key, DISPLAY_DEFAULTS[key])
+        self.schedule_display()
+
+    def reset_display(self):
+        self.apply_preset({})
+
+    def apply_preset(self, vals):
+        for k, v in DISPLAY_DEFAULTS.items():
+            self.set_slider(k, vals.get(k, v))
+        self.refresh_display()
+
+    def schedule_display(self):
+        if self._dj:
+            self.after_cancel(self._dj)
+        self._dj = self.after(40, self.refresh_display)
+
+    def refresh_display(self, save=True):
+        self._dj = None
+        m, off = color_matrix(self.dv)
+        self.after_img = process(self.base, m, off)
+        self.compose()
+        ok = self.effect.set(m, off) if self.display_on.get() else self.effect.set(*IDENTITY)
+        self.fx_note.configure(text="" if ok or not self.display_on.get() else
+                               "COULD NOT APPLY TO SCREEN YET - PRESS RETRY SCREEN EFFECT BELOW")
+        if save:
+            if self._sj:
+                self.after_cancel(self._sj)
+            self._sj = self.after(600, self.save_display)
+
+    def compose(self):
+        w, h = self.base.size
+        x = int(w * self.split)
+        out = self.after_img.copy()
+        if x > 0:
+            out.paste(self.base.crop((0, 0, x, h)), (0, 0))
+        self.pv_photo = ImageTk.PhotoImage(out)
+        self.pv.itemconfig(self.pv_img, image=self.pv_photo)
+        self.pv.coords(self.pv_line, x, 0, x, h)
+        self.pv.coords(self.pv_handle, x - 13, h // 2 - 13, x + 13, h // 2 + 13)
+        self.pv.coords(self.pv_arrows, x, h // 2)
+
+    def drag_split(self, e):
+        self.split = min(max(e.x / PW, 0.02), 0.98)
+        if self.after_img is not None:
+            self.compose()
+
+    def save_display(self):
+        self._sj = None
+        self.settings["display"] = {"values": self.dv, "apply": self.display_on.get(),
+                                    "autostart": self.autostart.get()}
+        try:
+            save_settings(self.settings)
+        except OSError:
+            pass
+
+    def set_autostart(self, state):
+        if not write_autostart(state):
+            self.autostart.is_on = not state
+            self.autostart._paint()
+            messagebox.showerror(APP_NAME, "Could not change the Windows startup entry.")
+        self.save_display()
+
+    def on_close(self):
+        self._closing = True
+        self.save_display()
+        self.effect.shutdown()
+        self.destroy()
+
+    # ---- licensing
+    def compute_access(self):
+        if not license_enabled():
+            return "dev"
+        key = str(self.lic.get("key") or "")
+        test_blocked = key.upper().startswith("TEST-") and not devtools_enabled()
+        if key and self.lic.get("valid") and not test_blocked:
+            return "licensed"
+        return "trial" if self.trial_days_left() > 0 else "expired"
+
+    def trial_days_left(self):
+        first = float(self.settings.get("first_run") or time.time())
+        if first > time.time():          # clock rolled back - don't hand out free days
+            first = self.settings["first_run"] = time.time()
+        used = (time.time() - first) / 86400
+        return max(0, int(math.ceil(LICENSE_CONFIG["trial_days"] - used)))
+
+    def access_label(self):
+        return {"dev": "DEV BUILD", "licensed": "LICENSED",
+                "trial": f"TRIAL {self.trial_days_left()}D", "expired": "UNLICENSED"}[self.access]
+
+    def refresh_nav_locks(self):
+        for i, (name, (b, _strip)) in enumerate(self.nav.items(), 1):
+            tag = "   LOCKED" if name in PREMIUM_PAGES and self.access == "expired" else ""
+            b.configure(text=f"{i:02d}   {name}{tag}")
+
+    def refresh_access(self):
+        self.access = self.compute_access()
+        self.refresh_nav_locks()
+        if hasattr(self, "lic_badge"):
+            self.render_license()
+
+    def pg_license(self, fr):
+        self.head(fr, "LICENSE", "ONE KEY - ACTIVATE ONCE AND IT STAYS ACTIVATED")
+        p = self.panel(fr, "Status")
+        self.lic_badge = ctk.CTkLabel(p, text="", font=("Consolas", 26, "bold"), text_color=TEXT)
+        self.lic_badge.pack(anchor="w", padx=14)
+        self.lic_desc = ctk.CTkLabel(p, text="", font=MONO_S, text_color=MUTED,
+                                     wraplength=740, justify="left")
+        self.lic_desc.pack(anchor="w", padx=14, pady=(2, 8))
+        self.lic_notice = ctk.CTkLabel(p, text="", font=MONO_S, text_color=ALERT,
+                                       wraplength=740, justify="left")
+        self.lic_notice.pack(anchor="w", padx=14, pady=(0, 6))
+        row = ctk.CTkFrame(p, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(0, 10))
+        ctk.CTkLabel(row, text=f"VERSION {APP_VERSION}", font=MONO, text_color=TEXT).pack(side="left")
+        button(row, "CHECK FOR UPDATES", width=180,
+               command=lambda: self.check_updates(manual=True)).pack(side="left", padx=12)
+        row2 = ctk.CTkFrame(p, fg_color="transparent")
+        row2.pack(fill="x", padx=14, pady=(0, 4))
+        self.upd_auto = Toggle(row2, on=self.auto_update())
+        self.upd_auto.pack(side="left")
+        self.upd_auto.on_flip = self.set_auto_update
+        ctk.CTkLabel(row2, text="INSTALL UPDATES ON LAUNCH WITHOUT ASKING", font=MONO,
+                     text_color=TEXT).pack(side="left", padx=(10, 0))
+        ctk.CTkLabel(p, text="ON: A NEW BUILD DOWNLOADS AND REPLACES SPACEFLEX BY ITSELF, THEN REOPENS.\n"
+                             "OFF: THE BOTTOM BAR SHOWS THE UPDATE AND WAITS FOR A CLICK.",
+                     font=MONO_S, text_color=MUTED, wraplength=740, justify="left").pack(
+            anchor="w", padx=14, pady=(0, 10))
+
+        p = self.panel(fr, "Activation")
+        row = ctk.CTkFrame(p, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(0, 8))
+        self.lic_entry = field(row, "paste your license key")
+        self.lic_entry.pack(side="left", fill="x", expand=True)
+        self.lic_btn = button(row, "ACTIVATE", primary=True, width=120,
+                              command=self.activate_license)
+        self.lic_btn.pack(side="left", padx=(10, 0))
+        row2 = ctk.CTkFrame(p, fg_color="transparent")
+        row2.pack(fill="x", padx=14, pady=(0, 8))
+        button(row2, "BUY A LICENSE", width=150, command=self.open_store).pack(side="left")
+        button(row2, "REMOVE KEY", width=120, command=self.remove_license).pack(side="left", padx=8)
+        self.lic_status = ctk.CTkLabel(p, text="", font=MONO_S, text_color=MUTED,
+                                       wraplength=740, justify="left")
+        self.lic_status.pack(anchor="w", padx=14, pady=(0, 12))
+
+        p = self.panel(fr, "How it works")
+        for line in ("ENTER THE KEY FROM YOUR PURCHASE EMAIL - THE APP CHECKS IT ONCE, THEN REMEMBERS IT.",
+                     "NO ACCOUNT NEEDED. THE CHECK IS A SINGLE HTTPS REQUEST.",
+                     "WORKS OFFLINE AFTER ACTIVATION - IT ONLY RECHECKS EVERY FEW DAYS.",
+                     "REFUNDED OR CHARGED-BACK KEYS STOP WORKING AUTOMATICALLY."):
+            ctk.CTkLabel(p, text=line, font=MONO_S, text_color=MUTED, wraplength=740,
+                         justify="left").pack(anchor="w", padx=14, pady=2)
+        ctk.CTkLabel(p, text="").pack(pady=4)
+
+        if self.lic.get("key"):
+            self.lic_entry.insert(0, self.lic["key"])
+        self.render_license()
+
+    def render_license(self):
+        state = self.access
+        if state == "dev":
+            badge, color = "DEVELOPER BUILD", ACCENT
+            desc = ("LICENSING IS NOT CONFIGURED IN THIS BUILD. SET product_id OR "
+                    "product_permalink IN LICENSE_CONFIG AT THE TOP OF spaceflex.py BEFORE SELLING.")
+        elif state == "licensed":
+            badge, color = "LICENSED", ACCENT
+            desc = "THANK YOU - THIS PC IS ACTIVATED."
+            if self.lic.get("email"):
+                desc += f"   PURCHASE: {self.lic['email']}"
+            desc += "   RECHECKED AUTOMATICALLY."
+        elif state == "trial":
+            badge, color = "TRIAL", TEXT
+            desc = (f"{self.trial_days_left()} DAYS LEFT IN YOUR FREE TRIAL. "
+                    "EVERY PAGE IS UNLOCKED UNTIL IT ENDS.")
+        else:
+            badge, color = "TRIAL ENDED", ALERT
+            desc = ("THE FREE TRIAL HAS ENDED. OVERVIEW, NETWORK, CLEANER AND STARTUP STAY FREE - "
+                    "GAME MODE, PROFILES, DISPLAY AND DISK NEED A KEY.")
+        self.lic_badge.configure(text=badge, text_color=color)
+        self.lic_desc.configure(text=desc)
+
+    def activate_license(self):
+        if not license_enabled():
+            self.lic_status.configure(text="LICENSING IS NOT CONFIGURED IN THIS BUILD",
+                                      text_color=ALERT)
+            return
+        key = self.lic_entry.get().strip()
+        if not key:
+            self.lic_status.configure(text="PASTE YOUR KEY FIRST", text_color=ALERT)
+            return
+        self.lic_btn.configure(state="disabled")
+        self.lic_status.configure(text="CHECKING KEY...", text_color=MUTED)
+        threading.Thread(target=self._lic_worker, args=(key,), daemon=True).start()
+
+    def _lic_worker(self, key):
+        ok, msg, email = verify_license(key)
+        self.safe_after(lambda: self._lic_done(key, ok, msg, email))
+
+    def _lic_done(self, key, ok, msg, email):
+        self.lic_btn.configure(state="normal")
+        if ok is None:
+            self.lic_status.configure(text=msg, text_color=ALERT)
+            return
+        if ok:
+            self.lic = {"key": key, "valid": True, "validated_at": time.time(), "email": email}
+            save_license(self.lic)
+            self.lic_status.configure(text="ACTIVATED" + (f" - {email}" if email else ""),
+                                      text_color=ACCENT)
+            self.lic_notice.configure(text="")
+        else:
+            if self.lic.get("key") == key:
+                self.lic = {}
+                save_license({})
+            self.lic_status.configure(text=msg, text_color=ALERT)
+        self.refresh_access()
+
+    def remove_license(self):
+        if not self.lic:
+            return
+        if not messagebox.askyesno(APP_NAME, "Remove the license key from this PC?"):
+            return
+        self.lic = {}
+        save_license({})
+        self.lic_entry.delete(0, "end")
+        self.lic_status.configure(text="KEY REMOVED", text_color=MUTED)
+        self.lic_notice.configure(text="")
+        self.refresh_access()
+
+    def open_store(self):
+        if LICENSE_CONFIG["store_url"]:
+            webbrowser.open(LICENSE_CONFIG["store_url"])
+        else:
+            messagebox.showinfo(APP_NAME, "Set store_url in LICENSE_CONFIG to your store page.")
+
+    # ---- dev tools (only reachable with --dev or dev_tools=True)
+    def pg_dev(self, fr):
+        self.head(fr, "DEV TOOLS", "LICENSE OPERATIONS - DEV ONLY. NEVER SHIP A BUILD WITH THIS PAGE.")
+        d = load_dev()
+
+        p = self.panel(fr, "Gumroad connection")
+        ctk.CTkLabel(p, text="ACCESS TOKEN: gumroad.com > SETTINGS > ADVANCED > APPLICATIONS > "
+                            "CREATE TOKEN WITH THE view_sales SCOPE",
+                     font=MONO_S, text_color=MUTED, wraplength=760, justify="left").pack(
+            anchor="w", padx=14, pady=(0, 6))
+        self.dev_token = field(p, "paste your Gumroad access token")
+        self.dev_token.configure(show="*")
+        if d.get("token"):
+            self.dev_token.insert(0, d["token"])
+        self.dev_token.pack(fill="x", padx=14, pady=(0, 6))
+        row = ctk.CTkFrame(p, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(0, 6))
+        self.dev_pid = field(row, "product_id (blank = all products)")
+        pid = str(d.get("product_id") or LICENSE_CONFIG["product_id"])
+        if pid:
+            self.dev_pid.insert(0, pid)
+        self.dev_pid.pack(side="left", fill="x", expand=True)
+        self.dev_load_btn = button(row, "LOAD SALES", primary=True, width=130,
+                                   command=self.dev_load_sales)
+        self.dev_load_btn.pack(side="left", padx=(8, 0))
+        button(row, "OPEN GUMROAD", width=150, command=self.dev_open_gumroad).pack(side="left", padx=(8, 0))
+        self.dev_sum = ctk.CTkLabel(p, text="", font=MONO_S, text_color=MUTED)
+        self.dev_sum.pack(anchor="w", padx=14, pady=(0, 10))
+
+        p = self.panel(fr, "Sales and license keys")
+        self.dev_list = ctk.CTkScrollableFrame(p, height=190, fg_color="transparent", corner_radius=0)
+        self.dev_list.pack(fill="x", padx=6, pady=(0, 10))
+        ctk.CTkLabel(self.dev_list, text="LOAD YOUR SALES TO SEE EVERY KEY AND ITS STATE",
+                     font=MONO_S, text_color=MUTED).pack(pady=14)
+
+        p = self.panel(fr, "Tools")
+        row = ctk.CTkFrame(p, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(0, 8))
+        button(row, "GENERATE TEST KEY", width=170, command=self.dev_gen_key).pack(side="left")
+        self.dev_gen_lbl = ctk.CTkLabel(row, text="TEST KEYS ONLY WORK WHILE --dev IS ON",
+                                        font=MONO_S, text_color=MUTED)
+        self.dev_gen_lbl.pack(side="left", padx=10)
+        row2 = ctk.CTkFrame(p, fg_color="transparent")
+        row2.pack(fill="x", padx=14, pady=(0, 6))
+        self.dev_ver = field(row2, "paste any key to test the verifier")
+        self.dev_ver.pack(side="left", fill="x", expand=True)
+        button(row2, "VERIFY", primary=True, width=100, command=self.dev_verify).pack(
+            side="left", padx=(8, 0))
+        self.dev_msg = ctk.CTkLabel(p, text="", font=MONO_S, text_color=MUTED,
+                                    wraplength=740, justify="left")
+        self.dev_msg.pack(anchor="w", padx=14, pady=(0, 12))
+
+    def dev_open_gumroad(self):
+        webbrowser.open("https://gumroad.com/products")
+
+    def dev_save_conn(self):
+        save_dev({"token": self.dev_token.get().strip(),
+                  "product_id": self.dev_pid.get().strip()})
+
+    def dev_load_sales(self):
+        token = self.dev_token.get().strip()
+        if not token:
+            self.dev_sum.configure(text="PASTE AN ACCESS TOKEN FIRST", text_color=ALERT)
+            return
+        self.dev_save_conn()
+        self.dev_load_btn.configure(state="disabled")
+        self.dev_sum.configure(text="LOADING SALES...", text_color=MUTED)
+        threading.Thread(target=self._sales_worker,
+                         args=(token, self.dev_pid.get().strip()), daemon=True).start()
+
+    def _sales_worker(self, token, pid):
+        sales, err = gumroad_sales(token, pid)
+        self.safe_after(lambda: self._sales_done(sales, err))
+
+    @staticmethod
+    def _sale_state(s):
+        if s.get("refunded"):
+            return "REFUNDED", ALERT
+        if s.get("chargedback"):
+            return "CHARGEBACK", ALERT
+        if s.get("disputed") and not s.get("dispute_won"):
+            return "DISPUTED", ALERT
+        if s.get("license_disabled"):
+            return "DISABLED", MUTED
+        if s.get("ended") or s.get("subscription_ended_at"):
+            return "ENDED", ALERT
+        return "ACTIVE", ACCENT
+
+    def _sales_done(self, sales, err):
+        self.dev_load_btn.configure(state="normal")
+        for w in self.dev_list.winfo_children():
+            w.destroy()
+        if err:
+            self.dev_sum.configure(text=err, text_color=ALERT)
+            return
+        if not sales:
+            self.dev_sum.configure(text="NO SALES FOUND FOR THAT PRODUCT", text_color=MUTED)
+            return
+        active = sum(1 for s in sales if self._sale_state(s)[0] == "ACTIVE")
+        self.dev_sum.configure(text=f"{len(sales)} SALES - {active} ACTIVE - "
+                                    f"{len(sales) - active} INACTIVE", text_color=TEXT)
+        for s in sales:
+            row = ctk.CTkFrame(self.dev_list, fg_color="transparent")
+            row.pack(fill="x", pady=2, padx=6)
+            email = str(s.get("email") or "-")
+            key = str(s.get("license_key") or "-")
+            shown = key if len(key) <= 24 else key[:11] + "..." + key[-6:]
+            state, color = self._sale_state(s)
+            for txt, w, col in ((str(s.get("created_at") or "")[:10], 92, MUTED),
+                                (email[:28], 236, TEXT), (shown, 214, TEXT), (state, 92, color)):
+                ctk.CTkLabel(row, text=txt, font=MONO_S, width=w, anchor="w",
+                             text_color=col).pack(side="left")
+            if key != "-":
+                button(row, "COPY", width=64, command=lambda k=key: self.dev_copy(k)).pack(side="right")
+
+    def dev_copy(self, text):
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.dev_msg.configure(text="KEY COPIED TO CLIPBOARD", text_color=ACCENT)
+
+    def dev_gen_key(self):
+        key = "TEST-" + "-".join(
+            "".join(random.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(4))
+            for _ in range(3))
+        self.clipboard_clear()
+        self.clipboard_append(key)
+        self.dev_gen_lbl.configure(text=key + "   (COPIED)", text_color=ACCENT)
+        self.dev_ver.delete(0, "end")
+        self.dev_ver.insert(0, key)
+        self.dev_msg.configure(text="TEST KEY READY - PRESS VERIFY, OR ACTIVATE IT ON THE LICENSE PAGE",
+                               text_color=MUTED)
+
+    def dev_verify(self):
+        key = self.dev_ver.get().strip()
+        if not key:
+            self.dev_msg.configure(text="PASTE A KEY FIRST", text_color=ALERT)
+            return
+        self.dev_msg.configure(text="CHECKING...", text_color=MUTED)
+        threading.Thread(target=self._dev_verify_worker, args=(key,), daemon=True).start()
+
+    def _dev_verify_worker(self, key):
+        ok, msg, email = verify_license(key)
+        text = msg + (f"   {email}" if email else "")
+        color = ACCENT if ok else (ALERT if ok is False else MUTED)
+        self.safe_after(lambda: self.dev_msg.configure(text=text, text_color=color))
+
+    def check_license(self):
+        # called shortly after launch; only hits the network when a recheck is actually due
+        key = str(self.lic.get("key") or "")
+        if not license_enabled() or not key or key.upper().startswith("TEST-"):
+            return
+        age = time.time() - float(self.lic.get("validated_at") or 0)
+        if self.lic.get("valid") and age < LICENSE_CONFIG["recheck_days"] * 86400:
+            return
+        threading.Thread(target=self._check_worker, args=(key,), daemon=True).start()
+
+    def _check_worker(self, key):
+        ok, _msg, email = verify_license(key)
+        self.safe_after(lambda: self._check_done(key, ok, email))
+
+    def _check_done(self, key, ok, email):
+        if self.lic.get("key") != key:
+            return
+        if ok is True:
+            self.lic.update(valid=True, validated_at=time.time())
+            if email:
+                self.lic["email"] = email
+            save_license(self.lic)
+        elif ok is False:
+            self.lic["valid"] = False
+            save_license(self.lic)
+        else:
+            return          # offline - keep trusting the last known good state
+        self.refresh_access()
+
+    # ---- updates
+    def auto_update(self):
+        return bool(self.settings.get("updates", {}).get("auto_install", False))
+
+    def set_auto_update(self, state):
+        self.settings["updates"] = {**self.settings.get("updates", {}),
+                                    "auto_install": bool(state)}
+        try:
+            save_settings(self.settings)
+        except OSError:
+            pass
+
+    def check_updates(self, manual=False):
+        if self._upd_busy:
+            return
+        if not (UPDATE_CONFIG["github_repo"] or UPDATE_CONFIG["feed_url"]):
+            if manual:
+                messagebox.showinfo(APP_NAME, "Add github_repo or feed_url to UPDATE_CONFIG first.")
+            return
+        self._upd_busy = True
+        if manual:
+            self.upd_lbl.configure(text="CHECKING FOR UPDATES...", text_color=MUTED)
+        threading.Thread(target=self._upd_worker, args=(manual,), daemon=True).start()
+
+    def _upd_worker(self, manual):
+        info, err = fetch_update()
+        self.safe_after(lambda: self._upd_done(info, err, manual))
+
+    def _upd_done(self, info, err, manual):
+        self._upd_busy = False
+        if err:
+            self.upd_lbl.configure(text="", text_color=ALERT)
+            if manual:
+                messagebox.showinfo(APP_NAME, err)
+            return
+        self.update_info = info
+        if version_tuple(info["version"]) > version_tuple(APP_VERSION):
+            if self.auto_update() and getattr(sys, "frozen", False):
+                self.upd_lbl.configure(text=f"UPDATING TO {info['version']}...", text_color=ACCENT)
+                self._begin_download(info)
+                return
+            self.upd_lbl.configure(text=f"UPDATE {info['version']} - CLICK TO INSTALL",
+                                   text_color=ACCENT)
+            if manual:
+                messagebox.showinfo(APP_NAME,
+                                    f"Version {info['version']} is available.\n\n"
+                                    "Click the orange UPDATE label in the bottom bar to install it.")
+        else:
+            self.upd_lbl.configure(text="UP TO DATE" if manual else "", text_color=MUTED)
+            if manual:
+                messagebox.showinfo(APP_NAME, f"You are on the latest version ({APP_VERSION}).")
+
+    def install_update(self):
+        if not self.update_info:
+            self.check_updates(manual=True)
+            return
+        info = self.update_info
+        if not messagebox.askyesno(
+                APP_NAME, f"Install SpaceFlex {info['version']}?\n\n"
+                          "The app will close, replace itself, and reopen."):
+            return
+        self._begin_download(info)
+
+    def _begin_download(self, info):
+        self.upd_lbl.configure(text="DOWNLOADING 0%", text_color=ACCENT)
+        dest = os.path.join(tempfile.gettempdir(), f"SpaceFlex_{info['version']}.exe")
+        threading.Thread(target=self._dl_worker, args=(info, dest), daemon=True).start()
+
+    def _dl_worker(self, info, dest):
+        last = [0]
+
+        def progress(done, total):
+            pct = int(done * 100 / total) if total else 0
+            if pct >= last[0] + 5:
+                last[0] = pct
+                self.safe_after(lambda p=pct: self.upd_lbl.configure(text=f"DOWNLOADING {p}%"))
+
+        ok, err = download_file(info["url"], dest, progress, info.get("sha256", ""))
+        self.safe_after(lambda: self._dl_done(ok, err, dest))
+
+    def _dl_done(self, ok, err, dest):
+        if not ok:
+            self.upd_lbl.configure(text="UPDATE FAILED - CLICK TO RETRY", text_color=ALERT)
+            messagebox.showerror(APP_NAME, err)
+            return
+        if not getattr(sys, "frozen", False):
+            self.upd_lbl.configure(text="UPDATER NEEDS THE .EXE", text_color=ALERT)
+            messagebox.showinfo(APP_NAME, "Self-update only runs from the built .exe.\n"
+                                          f"The new build was saved to:\n{dest}")
+            return
+        self.apply_update(dest)
+
+    def apply_update(self, new_exe):
+        exe = os.path.abspath(sys.executable)
+        old = exe + ".old"
+        bat = os.path.join(tempfile.gettempdir(), f"spaceflex_update_{os.getpid()}.bat")
+        args = " ".join(f'"{a}"' if " " in a else a for a in sys.argv[1:])
+        lines = [
+            "@echo off",
+            "setlocal",
+            f'del "{old}" >nul 2>&1',            # stale copy from an earlier update
+            "set /a tries=0",
+            ":swap",
+            "set /a tries+=1",
+            "if %tries% gtr 90 exit /b",         # give up after ~3 minutes
+            f'move /y "{exe}" "{old}" >nul 2>&1',   # rename even while it is running
+            "if errorlevel 1 (",
+            "  ping -n 2 127.0.0.1 >nul",
+            "  goto swap",
+            ")",
+            f'move /y "{new_exe}" "{exe}" >nul 2>&1',
+            "if errorlevel 1 (",                 # put the old one back
+            f'  move /y "{old}" "{exe}" >nul 2>&1',
+            "  exit /b",
+            ")",
+            f'start "" "{exe}" {args}'.rstrip(),
+            "set /a dels=0",
+            ":cleanup",                          # delete the old copy once it is unlocked
+            "set /a dels+=1",
+            f'del "{old}" >nul 2>&1',
+            f'if exist "{old}" if %dels% lss 20 (',
+            "  ping -n 2 127.0.0.1 >nul",
+            "  goto cleanup",
+            ")",
+            '(goto) 2>nul & del "%~f0"',
+        ]
+        try:
+            with open(bat, "w", encoding="utf-8") as f:
+                f.write("\r\n".join(lines))
+            subprocess.Popen(["cmd", "/c", bat], creationflags=NOWIN, close_fds=True)
+        except Exception as e:
+            messagebox.showerror(APP_NAME, f"Could not start the updater:\n{e}")
+            return
+        self.on_close()
+
+    # ---- disk analyzer
+    def pg_disk(self, fr):
+        self.head(fr, "DISK ANALYZER", "FIND THE FILES TAKING UP THE MOST SPACE IN A FOLDER OR DRIVE")
+        p = self.panel(fr, "Scan")
+        row = ctk.CTkFrame(p, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(0, 8))
+        self.disk_path = field(row, "folder or drive to scan")
+        self.disk_path.insert(0, os.path.expanduser("~"))
+        self.disk_path.pack(side="left", fill="x", expand=True)
+        button(row, "BROWSE", width=90, command=self.browse_disk).pack(side="left", padx=(8, 0))
+        self.disk_btn = button(row, "SCAN", primary=True, width=100, command=self.scan_disk)
+        self.disk_btn.pack(side="left", padx=(8, 0))
+        self.disk_status = ctk.CTkLabel(
+            p, text="SCANNING A WHOLE DRIVE CAN TAKE A MINUTE OR MORE", font=MONO_S, text_color=MUTED)
+        self.disk_status.pack(anchor="w", padx=14, pady=(0, 10))
+
+        p = self.panel(fr, "Largest files found")
+        self.disk_list = ctk.CTkFrame(p, fg_color="transparent")
+        self.disk_list.pack(fill="x", padx=6, pady=(0, 10))
+
+    def browse_disk(self):
+        path = filedialog.askdirectory(title="Select a folder to scan")
+        if path:
+            self.disk_path.delete(0, "end")
+            self.disk_path.insert(0, path)
+
+    def scan_disk(self):
+        root = self.disk_path.get().strip()
+        if not os.path.isdir(root):
+            messagebox.showinfo(APP_NAME, "Pick a folder that exists.")
+            return
+        self.disk_btn.configure(state="disabled")
+        self.disk_status.configure(text="SCANNING...")
+        threading.Thread(target=self._disk_worker, args=(root,), daemon=True).start()
+
+    def _disk_worker(self, root):
+        files = scan_largest(root)
+        self.safe_after(lambda: self._disk_done(files))
+
+    def _disk_done(self, files):
+        for w in self.disk_list.winfo_children():
+            w.destroy()
+        if not files:
+            ctk.CTkLabel(self.disk_list, text="NO FILES FOUND", font=MONO_S, text_color=MUTED).pack(pady=14)
+        for path, size in files:
+            r = ctk.CTkFrame(self.disk_list, fg_color="transparent")
+            r.pack(fill="x", pady=3, padx=8)
+            ctk.CTkLabel(r, text=fmt(size), font=MONO_B, text_color=ACCENT, width=90, anchor="w").pack(side="left")
+            short = path if len(path) <= 70 else path[:30] + "..." + path[-37:]
+            ctk.CTkLabel(r, text=short, font=MONO, text_color=TEXT, anchor="w").pack(
+                side="left", padx=(6, 8), fill="x", expand=True)
+            button(r, "SHOW", width=70, command=lambda p=path: self.reveal(p)).pack(side="right")
+        self.disk_status.configure(text=f"TOP {len(files)} LARGEST FILES IN THIS FOLDER")
+        self.disk_btn.configure(state="normal")
+
+    def reveal(self, path):
+        try:
+            subprocess.run(f'explorer /select,"{path}"', shell=True)
+        except Exception:
+            pass
+
+    # ---- cleaner
+    def pg_clean(self, fr):
+        self.head(fr, "CLEANER", "SCAN, REVIEW, THEN REMOVE ONLY WHAT YOU CHOOSE")
+        row = ctk.CTkFrame(fr, fg_color="transparent")
+        row.pack(fill="x", padx=26)
+        self.scan_btn = button(row, "SCAN", primary=True, width=110, command=self.scan)
+        self.scan_btn.pack(side="left")
+        self.clean_btn = button(row, "CLEAN SELECTED", width=170, state="disabled", command=self.do_clean)
+        self.clean_btn.pack(side="left", padx=10)
+        self.clean_status = ctk.CTkLabel(row, text="", font=MONO_S, text_color=MUTED)
+        self.clean_status.pack(side="left", padx=8)
+        self.clist = ctk.CTkScrollableFrame(fr, fg_color=PANEL, corner_radius=0, border_width=1,
+                                            border_color=BORDER)
+        self.clist.pack(fill="both", expand=True, padx=26, pady=14)
+        self.found, self.cvars = {}, {}
+
+    def scan(self):
+        self.scan_btn.configure(state="disabled")
+        self.clean_btn.configure(state="disabled")
+        self.clean_status.configure(text="SCANNING...")
+        threading.Thread(target=self._scan, daemon=True).start()
+
+    def _scan(self):
+        res = {}
+        for name, paths in TARGETS.items():
+            files = collect(paths)
+            res[name] = (files, sum(fsize(f) for f in files))
+        if winreg:
+            res[RECYCLE] = ([], recycle_size())
+        self.safe_after(lambda: self._scan_done(res))
+
+    def _scan_done(self, res):
+        for w in self.clist.winfo_children():
+            w.destroy()
+        self.found, self.cvars, total = res, {}, 0
+        for name, (files, size) in res.items():
+            total += size
+            cb = checkbox(self.clist, f"{name:<22} {fmt(size):>10}" + (f"   {len(files)} files" if files else ""))
+            cb.select()
+            cb.pack(anchor="w", pady=7, padx=12)
+            self.cvars[name] = cb
+        self.clean_status.configure(text=f"{fmt(total)} RECLAIMABLE")
+        self.scan_btn.configure(state="normal")
+        self.clean_btn.configure(state="normal" if total else "disabled")
+
+    def do_clean(self):
+        chosen = [n for n, cb in self.cvars.items() if cb.get()]
+        if chosen and messagebox.askyesno(APP_NAME, "Permanently delete:\n\n" + "\n".join(chosen)):
+            self.clean_btn.configure(state="disabled")
+            threading.Thread(target=self._clean, args=(chosen,), daemon=True).start()
+
+    def _clean(self, chosen):
+        freed = skipped = 0
+        for name in chosen:
+            if name == RECYCLE:
+                freed += self.found[name][1]
+                try:
+                    ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, 0x7)
+                except Exception:
+                    pass
+                continue
+            for f in self.found[name][0]:
+                s = fsize(f)
+                try:
+                    os.remove(f)
+                    freed += s
+                except OSError:
+                    skipped += 1
+        msg = f"DONE - {fmt(freed)} FREED" + (f"   ({skipped} IN USE, SKIPPED)" if skipped else "")
+        self.safe_after(lambda: (self.clean_status.configure(text=msg), self.scan_btn.configure(state="normal")))
+
+    # ---- background
+    def pg_background(self, fr):
+        self.head(fr, "BACKGROUND", "CLOSE APPS YOU ARE NOT USING. NOTHING IS UNINSTALLED.")
+        row = ctk.CTkFrame(fr, fg_color="transparent")
+        row.pack(fill="x", padx=26)
+        button(row, "RESCAN", width=90, command=self.refresh_background).pack(side="left")
+        self.bg_sel_btn = button(row, "SELECT ALL", width=110, command=self.toggle_select_all)
+        self.bg_sel_btn.pack(side="left", padx=(8, 0))
+        self.bg_kill_all = button(row, "STOP ALL", primary=True, width=100,
+                                  command=self.stop_all_background)
+        self.bg_kill_all.pack(side="left", padx=(8, 0))
+        self.bg_kill = button(row, "CLOSE SELECTED", width=160, command=self.close_background)
+        self.bg_kill.pack(side="left", padx=(8, 0))
+        self.bg_status = ctk.CTkLabel(row, text="", font=MONO_S, text_color=MUTED)
+        self.bg_status.pack(side="left", padx=8)
+
+        self.bg_list = ctk.CTkScrollableFrame(
+            fr, fg_color=PANEL, corner_radius=0, border_width=1, border_color=BORDER,
+            scrollbar_fg_color=PANEL, scrollbar_button_color=BORDER,
+            scrollbar_button_hover_color=MUTED)
+        self.bg_list.pack(fill="both", expand=True, padx=26, pady=(12, 8))
+        ctk.CTkLabel(fr, font=MONO_S, text_color=MUTED, justify="left",
+                     text="ONLY KNOWN-SAFE APPS CAN BE CLOSED - WINDOWS, DRIVERS AND SECURITY "
+                          "ARE NEVER TOUCHED.  APPS YOU CLOSE CAN BE REOPENED NORMALLY.\n"
+                          "HARDWARE (VENDOR) AND SYNC APPS START UNTICKED - TICK THEM ONLY IF YOU MEAN TO.\n"
+                          "TO STOP THEM COMING BACK AT SIGN-IN, USE THE STARTUP PAGE."
+                     ).pack(anchor="w", padx=26, pady=(0, 12))
+        self.bg_vars = {}
+        self.refresh_background()
+
+    def refresh_background(self, status=""):
+        for w in self.bg_list.winfo_children():
+            w.destroy()
+        self.bg_vars, self.bg_safe = {}, set()
+        apps = scan_closeable()
+        total = sum(g["ram"] for g in apps)
+        self._bg_section("SAFE TO CLOSE")
+        self._bg_header()
+        if not apps:
+            ctk.CTkLabel(self.bg_list, text="NOTHING FROM THE SAFE LIST IS RUNNING.",
+                         font=MONO_S, text_color=MUTED).pack(anchor="w", padx=12, pady=10)
+        for g in apps:
+            self._bg_row(g)
+        heavy = scan_heavy([g["label"] for g in apps])
+        if heavy:
+            self._bg_section("OTHER LARGE APPS - NOT ON THE SAFE LIST, TICK ONLY WHAT YOU RECOGNISE",
+                             MUTED)
+            self._bg_header()
+            for g in heavy:
+                self._bg_row(g, muted=True, safe=False)
+        self.bg_status.configure(text=status or f"{len(apps)} APPS - {fmt(total)} CLOSEABLE")
+        for b in (self.bg_kill, self.bg_kill_all, self.bg_sel_btn):
+            b.configure(state="normal")
+        self._sync_sel_btn()
+
+    def _bg_section(self, text, color=ACCENT):
+        ctk.CTkLabel(self.bg_list, text=text, font=MONO_S, text_color=color).pack(
+            anchor="w", padx=12, pady=(12, 4))
+
+    def _bg_header(self):
+        row = ctk.CTkFrame(self.bg_list, fg_color="transparent")
+        row.pack(fill="x", padx=8)
+        ctk.CTkLabel(row, text="", width=28).pack(side="left")
+        ctk.CTkLabel(row, text="APP", font=MONO_S, text_color=MUTED, width=210,
+                     anchor="w").pack(side="left", padx=(10, 0))
+        ctk.CTkLabel(row, text="TYPE", font=MONO_S, text_color=MUTED, width=80,
+                     anchor="w").pack(side="left")
+        ctk.CTkLabel(row, text="PROCS", font=MONO_S, text_color=MUTED, width=60,
+                     anchor="w").pack(side="left")
+        ctk.CTkLabel(row, text="MEMORY", font=MONO_S, text_color=MUTED, width=90,
+                     anchor="e").pack(side="right", padx=(0, 8))
+
+    def _bg_row(self, g, muted=False, safe=True):
+        row = ctk.CTkFrame(self.bg_list, fg_color="transparent")
+        row.pack(fill="x", padx=8, pady=2)
+        cb = checkbox(row, "", width=28, **(({"command": self._sync_sel_btn}) if safe else {}))
+        cb.pack(side="left")
+        # safe apps start ticked so STOP ALL works without any checking; hardware and sync
+        # apps are the exception and stay off until you tick them yourself
+        if safe and g["group"] not in OPT_IN_GROUPS:
+            cb.select()
+        ctk.CTkLabel(row, text=g["label"], font=MONO_B, text_color=LINE2 if muted else TEXT,
+                     width=210, anchor="w").pack(side="left", padx=(10, 0))
+        ctk.CTkLabel(row, text=g["group"], font=MONO_S, text_color=MUTED,
+                     width=80, anchor="w").pack(side="left")
+        ctk.CTkLabel(row, text=f"{len(g['pids'])} PROC", font=MONO_S, text_color=MUTED,
+                     width=60, anchor="w").pack(side="left")
+        ctk.CTkLabel(row, text=fmt(g["ram"]), font=MONO, text_color=ACCENT,
+                     width=90, anchor="e").pack(side="right", padx=(0, 8))
+        key = f"{g['label']}|{g['pids'][0]}"
+        self.bg_vars[key] = (cb, g)
+        if safe:
+            self.bg_safe.add(key)
+
+    def _bulk_rows(self):
+        """Rows SELECT ALL / CLEAR may touch: safe apps, minus the opt-in VENDOR and SYNC groups."""
+        return [cb for key, (cb, g) in self.bg_vars.items()
+                if key in self.bg_safe and g["group"] not in OPT_IN_GROUPS]
+
+    def _sync_sel_btn(self):
+        bulk = self._bulk_rows()
+        self.bg_sel_btn.configure(
+            text="CLEAR" if bulk and all(cb.get() for cb in bulk) else "SELECT ALL")
+
+    def toggle_select_all(self):
+        """Ticks every safe app except VENDOR and SYNC, which can only be ticked one by one."""
+        bulk = self._bulk_rows()
+        if not bulk:
+            return
+        turn_on = not all(cb.get() for cb in bulk)
+        for cb in bulk:
+            cb.select() if turn_on else cb.deselect()
+        self._sync_sel_btn()
+
+    def stop_all_background(self):
+        """Closes the ticked safe-to-close apps - the safe section only, never the heavy apps."""
+        chosen = [g for key, (cb, g) in self.bg_vars.items() if key in self.bg_safe and cb.get()]
+        if not chosen:
+            messagebox.showinfo(APP_NAME, "Tick the safe apps you want to close, or press SELECT ALL first.")
+            return
+        self._confirm_and_close(chosen)
+
+    def close_background(self):
+        chosen = [g for cb, g in self.bg_vars.values() if cb.get()]
+        if not chosen:
+            messagebox.showinfo(APP_NAME, "Tick the apps you want to close first.")
+            return
+        self._confirm_and_close(chosen)
+
+    def _confirm_and_close(self, chosen):
+        names = "\n".join(f"  {g['label']}" for g in chosen)
+        if not messagebox.askyesno(
+                APP_NAME, f"Close {len(chosen)} app{'s' if len(chosen) != 1 else ''} and free about "
+                          f"{fmt(sum(g['ram'] for g in chosen))}?\n\n"
+                          f"{names}\n\nUnsaved work in these apps will be lost."):
+            return
+        for b in (self.bg_kill, self.bg_kill_all, self.bg_sel_btn):
+            b.configure(state="disabled")
+        self.bg_status.configure(text="CLOSING...")
+        self._bg_msg = None
+        threading.Thread(target=self._bg_close, args=(chosen,), daemon=True).start()
+        self.after(200, self._bg_watch)
+
+    def _bg_watch(self):
+        # Polled from the main thread, so it works even before the window's
+        # mainloop owns the Tk queue.
+        if self._closing:
+            return
+        if self._bg_msg is None:
+            self.after(200, self._bg_watch)
+        else:
+            msg, self._bg_msg = self._bg_msg, None
+            self.refresh_background(msg)
+
+    def _bg_close(self, chosen):
+        sent, still, denied = [], set(), set()
+        for g in chosen:
+            for pid in g["pids"]:
+                try:
+                    p = psutil.Process(pid)
+                except psutil.Error:
+                    continue            # already exited before we got to it
+                try:
+                    p.terminate()
+                except psutil.AccessDenied:
+                    denied.add(pid)
+                    still.add(pid)
+                except psutil.NoSuchProcess:
+                    pass                # it closed in the meantime
+                except psutil.Error:
+                    still.add(pid)      # could not signal it - do not claim it closed
+                else:
+                    sent.append(p)
+        try:                     # one shared wait instead of 2s per process
+            _gone, alive = psutil.wait_procs(sent, timeout=2.5)
+        except Exception:
+            alive = sent
+        for p in alive:
+            try:
+                p.kill()
+            except psutil.AccessDenied:
+                denied.add(p.pid)
+                still.add(p.pid)
+            except psutil.Error:
+                pass                # the survivor check below decides
+        for p in sent:
+            try:
+                if p.is_running():
+                    still.add(p.pid)
+            except psutil.Error:
+                pass                # NoSuchProcess -> it really did close
+        # a group counts as closed only when every one of its processes is gone and at
+        # least one of them was actually signalled by us (all-gone-before is not a win)
+        hit = {p.pid for p in sent}
+        done = [g for g in chosen
+                if set(g["pids"]) & hit and not (set(g["pids"]) & still)]
+        msg = (f"CLOSED {len(done)} APP{'S' if len(done) != 1 else ''} - "
+               f"{fmt(sum(g['ram'] for g in done))} FREED")
+        notes = []
+        stuck = sorted({g["label"] for g in chosen if (set(g["pids"]) & still) - denied})
+        if stuck:
+            shown = ", ".join(stuck[:3]) + ("..." if len(stuck) > 3 else "")
+            notes.append(f"{len(stuck)} STILL RUNNING ({shown}) - PROTECTED OR RESTARTING")
+        if denied:
+            notes.append(f"{len(denied)} NEEDED ADMINISTRATOR")
+        if notes:
+            msg += "   |   " + "   |   ".join(notes)
+        elif not done:
+            msg = "NOTHING WAS RUNNING - NOTHING TO CLOSE"
+        self._bg_msg = msg
+
+    # ---- startup
+    def pg_start(self, fr):
+        self.head(fr, "STARTUP", "CHOOSE WHAT LAUNCHES AT SIGN-IN. NOTHING IS UNINSTALLED.")
+        button(fr, "REFRESH", width=110, command=self.refresh_startup).pack(anchor="w", padx=26)
+        self.slist = ctk.CTkScrollableFrame(fr, fg_color=PANEL, corner_radius=0, border_width=1,
+                                            border_color=BORDER)
+        self.slist.pack(fill="both", expand=True, padx=26, pady=14)
+        self.refresh_startup()
+
+    def refresh_startup(self):
+        for w in self.slist.winfo_children():
+            w.destroy()
+        items = list_startup()
+        if not items:
+            ctk.CTkLabel(self.slist, text="NO STARTUP ITEMS FOUND", font=MONO_S,
+                         text_color=MUTED).pack(pady=20)
+        for name, scope, hn, on in items:
+            row = ctk.CTkFrame(self.slist, fg_color="transparent")
+            row.pack(fill="x", pady=6, padx=8)
+            Toggle(row, on=on, command=lambda state, h=hn, n=name: self.toggle(h, n, state)).pack(side="left")
+            ctk.CTkLabel(row, text=name, font=MONO_B, text_color=TEXT).pack(side="left", padx=(12, 0))
+            ctk.CTkLabel(row, text=f"   {scope}", font=MONO_S, text_color=MUTED).pack(side="left")
+
+    def toggle(self, hn, name, state):
+        try:
+            set_startup(hn, name, state)
+        except OSError:
+            messagebox.showerror(APP_NAME, "Could not change this item. Run as administrator and try again.")
+            self.refresh_startup()
+
+
+if __name__ == "__main__":
+    App().mainloop()
