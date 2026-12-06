@@ -40,7 +40,7 @@ except ImportError:
     winreg = None
 
 APP_NAME = "SpaceFlex"
-APP_VERSION = "2.9.1"
+APP_VERSION = "2.9.2"
 
 BG, PANEL, BORDER = "#0a0c0f", "#11141a", "#242a33"
 TEXT, MUTED, ACCENT, ALERT = "#d9dde3", "#69727f", "#ff7a1a", "#ff3b3b"
@@ -2183,26 +2183,36 @@ class App(ctk.CTk):
 
     def apply_update(self, new_exe):
         exe = os.path.abspath(sys.executable)
+        old = exe + ".old"
         bat = os.path.join(tempfile.gettempdir(), f"spaceflex_update_{os.getpid()}.bat")
+        args = " ".join(f'"{a}"' if " " in a else a for a in sys.argv[1:])
         lines = [
             "@echo off",
             "setlocal",
+            f'del "{old}" >nul 2>&1',            # stale copy from an earlier update
             "set /a tries=0",
             ":swap",
             "set /a tries+=1",
-            "if %tries% gtr 120 exit /b",
-            f'move /y "{exe}" "{exe}.old" >nul 2>&1',
+            "if %tries% gtr 90 exit /b",         # give up after ~3 minutes
+            f'move /y "{exe}" "{old}" >nul 2>&1',   # rename even while it is running
             "if errorlevel 1 (",
             "  ping -n 2 127.0.0.1 >nul",
             "  goto swap",
             ")",
             f'move /y "{new_exe}" "{exe}" >nul 2>&1',
-            "if errorlevel 1 (",
-            f'  move /y "{exe}.old" "{exe}" >nul 2>&1',
+            "if errorlevel 1 (",                 # put the old one back
+            f'  move /y "{old}" "{exe}" >nul 2>&1',
             "  exit /b",
             ")",
-            f'start "" "{exe}"',
-            f'del "{exe}.old" >nul 2>&1',
+            f'start "" "{exe}" {args}'.rstrip(),
+            "set /a dels=0",
+            ":cleanup",                          # delete the old copy once it is unlocked
+            "set /a dels+=1",
+            f'del "{old}" >nul 2>&1',
+            f'if exist "{old}" if %dels% lss 20 (',
+            "  ping -n 2 127.0.0.1 >nul",
+            "  goto cleanup",
+            ")",
             '(goto) 2>nul & del "%~f0"',
         ]
         try:
