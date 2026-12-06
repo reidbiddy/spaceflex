@@ -494,24 +494,66 @@ def set_priority(name):
 
 
 
-def gpu_name():
-    # wmic is being removed from newer Windows builds, so try it first (fast when present)
-    # and fall back to PowerShell's CIM cmdlet if it is missing or gives nothing.
+GPU_BASIC = ("microsoft basic display", "microsoft remote display", "remote desktop",
+             "standard vga", "virtual display", "citrix", "parsec")
+
+
+def gpu_names(timeout=2.2, budget=4.5):
+    """Every graphics adapter name, or [] when nothing answers.
+
+    wmic is being removed from newer Windows builds, so it is tried first and PowerShell's
+    CIM cmdlet is the fallback. Each probe gets its own short timeout and the whole call
+    stops at `budget`, so a hung wmic or a slow CIM query cannot hold the caller past that
+    deadline - the OVERVIEW page's DETECTING... no longer depends on a 4s call plus a
+    watchdog to escape.
+    """
+    deadline = time.monotonic() + budget
     commands = [
         ["wmic", "path", "win32_VideoController", "get", "name"],
         ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-         "(Get-CimInstance Win32_VideoController | Select-Object -First 1 -ExpandProperty Name)"],
+         "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name"],
     ]
     for cmd in commands:
+        left = deadline - time.monotonic()
+        if left < 0.3:                  # no time left for another probe
+            break
         try:
             out = subprocess.run(cmd, capture_output=True, text=True, creationflags=NOWIN,
-                                 timeout=4).stdout
-            lines = [l.strip() for l in out.splitlines() if l.strip() and "Name" not in l]
-            if lines:
-                return lines[0]
+                                 timeout=min(timeout, left)).stdout or ""
         except Exception:
             continue
-    return "UNKNOWN"
+        names = []
+        for line in out.splitlines():
+            name = line.strip()
+            # wmic prints a "Name" header; the remaining rows are the adapters
+            if not name or name.lower() == "name" or name in names:
+                continue
+            names.append(name)
+        if names:
+            return names
+    return []
+
+
+def gpu_name():
+    """Short OVERVIEW label: the most useful adapter, plus how many others there are."""
+    names = gpu_names()
+    if not names:
+        return "UNKNOWN"
+
+    def is_basic(n):
+        low = n.lower()
+        return any(tag in low for tag in GPU_BASIC)
+
+    # stable sort: real adapters keep their reported order and basic/remote ones go last,
+    # so a hybrid laptop shows the discrete or integrated GPU rather than "Basic Display"
+    ordered = sorted(names, key=is_basic)
+    extra = len(ordered) - 1
+    suffix = f" +{extra}" if extra else ""
+    base = ordered[0]
+    room = 34 - len(suffix)            # the label is clipped to 34 chars on the page
+    if len(base) > room:
+        base = base[:room].rstrip(" ()")
+    return base + suffix
 
 
 PROCESS_QUERY_LIMITED = 0x1000
