@@ -1,0 +1,219 @@
+"""Headless tests for self-firing profiles: when a profile may fire, and with what.
+
+The dangerous half of this feature is what a profile is allowed to do when nobody clicked
+anything, so every fire is recorded and checked for an empty close list and no launch.
+The poll logic is driven through the real _watch_poll; the watcher thread itself is not
+started here, because firing is what has to be pinned, not sleeping.
+"""
+import types
+import unittest
+
+import spaceflex as sf
+
+
+class FakeToggle:
+    def __init__(self, on=True):
+        self.on = on
+
+    def get(self):
+        return self.on
+
+
+class FakeApp:
+    """The state _watch_poll touches; start_boost and notify are recorded, never run."""
+
+    def __init__(self, profiles, watch=True, access="full"):
+        self.profiles = profiles
+        self._watch = tuple(
+            (pf["process"].strip().lower(), (pf.get("path") or "").strip().lower())
+            for pf in profiles if pf.get("auto") and pf["process"].strip())
+        self.watch_on = FakeToggle(watch)
+        self.access = access
+        self._auto_seen, self._auto_pending, self._auto_fired = set(), set(), set()
+        self._auto_primed = False
+        self.boosts = []
+        self.notes = []
+        self.start_boost = lambda *a, **kw: self.boosts.append((a, kw))
+        self.notify = lambda text: self.notes.append(text)
+        self.auto_activate = types.MethodType(sf.App.auto_activate, self)
+
+    def poll(self, names, exes=None):
+        sf.App._watch_poll(self, {n: [1] for n in names}, exes or {})
+        return self.boosts
+
+    def fire(self, names=None, exes=None):
+        """Prime, then appear, then confirm: the two-poll path to one activation."""
+        self.poll(set())
+        self.poll(names or {"game.exe"}, exes)
+        return self.poll(names or {"game.exe"}, exes)
+
+
+def profile(**kw):
+    pf = {"name": "Test Game", "process": "game.exe", "path": "", "plan": True,
+          "gamemode": False, "boost": False, "gpu": False, "auto": True,
+          "close": ["chrome.exe", "discord.exe"]}
+    pf.update(kw)
+    return pf
+
+
+class SelfFiringTest(unittest.TestCase):
+    def test_a_game_already_running_at_startup_never_fires(self):
+        app = FakeApp([profile()])
+        for _ in range(5):
+            self.assertEqual(app.poll({"game.exe"}), [],
+                             "a process that predates the app is not a launch we saw")
+
+    def test_a_new_game_fires_once_after_two_polls(self):
+        app = FakeApp([profile()])
+        app.poll(set())
+        self.assertEqual(app.poll({"game.exe"}), [], "one sighting is not enough")
+        self.assertEqual(len(app.poll({"game.exe"})), 1)
+        self.assertEqual(len(app.poll({"game.exe"})), 1, "a running game must not re-fire")
+
+    def test_a_launcher_that_appears_once_does_not_fire(self):
+        app = FakeApp([profile()])
+        app.poll(set())
+        app.poll({"game.exe"})          # spawned and gone before the next poll
+        self.assertEqual(app.poll(set()), [])
+
+    def test_it_fires_again_after_the_game_exits(self):
+        app = FakeApp([profile()])
+        app.fire()
+        app.poll(set())
+        app.poll(set())
+        app.poll({"game.exe"})
+        app.poll({"game.exe"})
+        self.assertEqual(len(app.boosts), 2, "a relaunched game is a new session")
+
+    def test_auto_never_closes_apps(self):
+        app = FakeApp([profile(close=["chrome.exe", "discord.exe"])])
+        app.fire()
+        args, _kw = app.boosts[0]
+        _plan, _gm, close, _launch, _proc, _gpu = args
+        self.assertEqual(close, [], "auto-firing must never close an app with no click")
+        self.assertEqual(app.profiles[0]["close"], ["chrome.exe", "discord.exe"],
+                         "the profile still remembers what LAUNCH would close")
+
+    def test_auto_never_launches_anything(self):
+        app = FakeApp([profile(path=r"C:\Games\Test\game.exe")])
+        app.fire()
+        args, _kw = app.boosts[0]
+        self.assertIsNone(args[3], "a game that crashes on start would be relaunched forever")
+
+    def test_plan_and_game_mode_follow_the_profile(self):
+        app = FakeApp([profile(plan=True, gamemode=True)])
+        app.fire()
+        args, _kw = app.boosts[0]
+        self.assertEqual(args[:2], (True, True))
+
+    def test_priority_is_set_only_when_the_profile_asks(self):
+        off = FakeApp([profile(boost=False)])
+        off.fire()
+        self.assertIsNone(off.boosts[0][0][4])
+        on = FakeApp([profile(boost=True)])
+        on.fire()
+        self.assertEqual(on.boosts[0][0][4], "game.exe")
+
+    def test_gpu_is_applied_without_launching_the_game(self):
+        app = FakeApp([profile(gpu=True, path=r"C:\Games\Test\game.exe")])
+        app.fire(exes={"game.exe": {r"c:\games\test\game.exe"}})
+        args, _kw = app.boosts[0]
+        self.assertEqual(args[5], r"C:\Games\Test\game.exe")
+        self.assertIsNone(args[3])
+
+    def test_a_profile_without_auto_does_not_fire(self):
+        app = FakeApp([profile(auto=False)])
+        app.poll(set())
+        app.poll({"game.exe"})
+        self.assertEqual(app.poll({"game.exe"}), [])
+
+    def test_an_expired_licence_does_not_fire(self):
+        app = FakeApp([profile()], access="expired")
+        app.poll(set())
+        app.poll({"game.exe"})
+        self.assertEqual(app.poll({"game.exe"}), [])
+
+    def test_the_master_switch_off_does_not_fire(self):
+        app = FakeApp([profile()], watch=False)
+        app.poll(set())
+        app.poll({"game.exe"})
+        self.assertEqual(app.poll({"game.exe"}), [])
+
+    def test_another_program_with_the_same_image_name_does_not_fire(self):
+        # Minecraft's profile names javaw.exe, which every Java tool also runs as.
+        app = FakeApp([profile(process="javaw.exe", path=r"C:\Games\MC\javaw.exe")])
+        app.poll(set())
+        app.poll({"javaw.exe"}, {"javaw.exe": {r"c:\tools\other\javaw.exe"}})
+        self.assertEqual(app.poll({"javaw.exe"}, {"javaw.exe": {r"c:\tools\other\javaw.exe"}}), [])
+
+    def test_a_protected_process_falls_back_to_the_name_and_says_so(self):
+        app = FakeApp([profile(path=r"C:\Games\Test\game.exe")])
+        app.fire(exes={})                       # nothing readable: no exe confirmed
+        self.assertEqual(len(app.boosts), 1, "an unreadable exe must not block the profile")
+        self.assertIn("GENERIC NAME", app.notes[0])
+
+    def test_a_path_that_matches_does_not_warn(self):
+        app = FakeApp([profile(path=r"C:\Games\Test\game.exe")])
+        app.fire(exes={"game.exe": {r"c:\games\test\game.exe"}})
+        self.assertNotIn("GENERIC NAME", app.notes[0])
+
+    def test_two_games_are_not_applied_in_the_same_poll(self):
+        app = FakeApp([profile(process="one.exe"), profile(name="Two", process="two.exe")])
+        app.poll(set())
+        app.poll({"one.exe", "two.exe"})
+        self.assertEqual(len(app.poll({"one.exe", "two.exe"})), 1,
+                         "two boosts at once would supersede one another")
+
+
+class PollNamesTest(unittest.TestCase):
+    class FakeError(Exception):
+        pass
+
+    class FakeProcess:
+        def __init__(self, pid, name, exe=None, error=None):
+            self.pid = pid
+            self.info = {"name": name}
+            self._exe, self._error, self.exe_read = exe, error, False
+
+        def exe(self):
+            self.exe_read = True
+            if self._error:
+                raise self._error
+            return self._exe
+
+    def run_poll(self, processes, wanted, need_exe):
+        by_pid = {p.pid: p for p in processes}
+        saved = sf.psutil
+        sf.psutil = types.SimpleNamespace(
+            process_iter=lambda attrs=None: list(processes),
+            Process=lambda pid: by_pid[pid],
+            Error=self.FakeError)
+        try:
+            return sf.App._poll_names(wanted, need_exe)
+        finally:
+            sf.psutil = saved
+
+    def test_only_image_names_are_read_for_unwanted_processes(self):
+        game = self.FakeProcess(10, "game.exe", r"C:\Games\Test\game.exe")
+        other = self.FakeProcess(11, "notepad.exe", r"C:\Windows\notepad.exe")
+        found, exes = self.run_poll([game, other], {"game.exe"}, {"game.exe"})
+        self.assertEqual(found, {"game.exe": [10]})
+        self.assertEqual(exes, {"game.exe": {r"c:\games\test\game.exe"}})
+        self.assertFalse(other.exe_read, "an unrelated process must not be opened for its exe")
+
+    def test_exe_is_read_only_for_names_that_need_it(self):
+        name_only = self.FakeProcess(12, "game.exe", r"C:\Games\Test\game.exe")
+        found, exes = self.run_poll([name_only], {"game.exe"}, set())
+        self.assertEqual(found, {"game.exe": [12]})
+        self.assertEqual(exes, {})
+        self.assertFalse(name_only.exe_read, "a profile without a path needs no exe read")
+
+    def test_a_protected_process_is_skipped_not_raised(self):
+        locked = self.FakeProcess(13, "game.exe", error=self.FakeError())
+        found, exes = self.run_poll([locked], {"game.exe"}, {"game.exe"})
+        self.assertEqual(found, {"game.exe": [13]})
+        self.assertEqual(exes, {})
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

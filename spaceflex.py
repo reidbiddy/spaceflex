@@ -1685,6 +1685,13 @@ class App(ctk.CTk):
         self._scan_gen, self._scan_busy = {}, {}
         self._tick_top = []
         self.after_img = None
+        # self-firing profiles: the watcher thread reads only _watch, a plain snapshot, and
+        # hands process names back through safe_after(). Profiles and toggles stay Tk-owned.
+        self._watch = ()
+        self._auto_seen = set()
+        self._auto_pending = set()
+        self._auto_fired = set()
+        self._auto_primed = False
 
         side = ctk.CTkFrame(self, width=210, corner_radius=0, fg_color=PANEL,
                             border_width=1, border_color=BORDER)
@@ -1747,6 +1754,7 @@ class App(ctk.CTk):
         self.after(400, self.tick)
         self.after(500, self.pulse)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        threading.Thread(target=self.watch_games, daemon=True).start()
         self.after(900, lambda: self.refresh_display(save=False))
         self.after(1400, self.check_license)
         if UPDATE_CONFIG["check_on_start"]:
@@ -2358,6 +2366,13 @@ class App(ctk.CTk):
         self.pf_list.pack(fill="x", padx=14, pady=(0, 6))
         self.pf_status = ctk.CTkLabel(p, text="", font=MONO_S, text_color=MUTED)
         self.pf_status.pack(anchor="w", padx=14, pady=(0, 10))
+        self.watch_on = self._toggle_row(
+            p, "Watch for games and apply their profile automatically",
+            on=bool(self.settings.get("profiles", {}).get("watch")))
+        self.watch_on.on_flip = self.set_watch
+        ctk.CTkLabel(p, text="ONLY PROFILES WITH AUTO TICKED FIRE. AUTO NEVER CLOSES APPS OR "
+                            "LAUNCHES ANYTHING.",
+                     font=MONO_S, text_color=MUTED).pack(anchor="w", padx=14, pady=(0, 8))
 
         p = self.panel(fr, "New profile")
         body = ctk.CTkFrame(p, fg_color="transparent")
@@ -2385,6 +2400,7 @@ class App(ctk.CTk):
         self.pf_boost = self._toggle_row(p, "Set game to high CPU priority")
         self.pf_gpu = self._toggle_row(p, "High performance GPU (game .exe only)", on=False)
         self.pf_gpu.on_flip = self.set_profile_gpu
+        self.pf_auto = self._toggle_row(p, "Apply this profile when the game starts", on=False)
         ctk.CTkLabel(p, text="THE GPU SETTING IS A WINDOWS GRAPHICS PREFERENCE - IT STAYS SET "
                              "UNTIL YOU TURN IT OFF, AND OFF MEANS LET WINDOWS DECIDE",
                      font=MONO_S, text_color=MUTED, wraplength=740, justify="left").pack(
@@ -2475,6 +2491,7 @@ class App(ctk.CTk):
         self.profiles.append({"name": name, "process": proc, "path": path,
                               "plan": self.pf_plan.get(), "gamemode": self.pf_gm.get(),
                               "boost": self.pf_boost.get(), "gpu": gpu,
+                              "auto": self.pf_auto.get(),
                               "close": [n for cb, names in self.pf_close.values()
                                         if cb.get() for n in names]})
         save_profiles(self.profiles)
@@ -2494,6 +2511,8 @@ class App(ctk.CTk):
             r.pack(fill="x", pady=4)
             ctk.CTkLabel(r, text=pf["name"].upper(), font=MONO_B, text_color=TEXT).pack(side="left")
             ctk.CTkLabel(r, text=f"   {pf['process']}", font=MONO_S, text_color=MUTED).pack(side="left")
+            if pf.get("auto"):
+                ctk.CTkLabel(r, text="   AUTO", font=MONO_S, text_color=ACCENT).pack(side="left")
             if pf.get("gpu"):
                 lbl = ctk.CTkLabel(r, text="   GPU ...", font=MONO_S, text_color=MUTED)
                 lbl.pack(side="left")
@@ -2503,6 +2522,7 @@ class App(ctk.CTk):
                    command=lambda pf=pf: self.launch_profile(pf)).pack(side="right", padx=8)
         # the rows exist before the window's loop owns the queue, so read the values from there
         self.after(0, self.refresh_gpu_badges)
+        self._publish_watch()
 
     def refresh_gpu_badges(self):
         """Show what Windows actually holds for each profile, read off the Tk thread.
@@ -2538,6 +2558,102 @@ class App(ctk.CTk):
         self.notify("MEASURING...")
         self.start_boost(pf["plan"], pf["gamemode"], pf["close"], pf.get("path") or None,
                          pf["process"] if pf["boost"] else None,
+                         pf.get("path") if pf.get("gpu") else None)
+
+    # ---- self-firing profiles
+    AUTO_POLL = 4.0     # seconds between image-name polls while self-firing is armed
+
+    def _publish_watch(self):
+        """Hand the watcher a plain snapshot: it must never read self.profiles off-thread."""
+        self._watch = tuple(
+            (pf["process"].strip().lower(), (pf.get("path") or "").strip().lower())
+            for pf in getattr(self, "profiles", [])
+            if pf.get("auto") and (pf.get("process") or "").strip())
+
+    def set_watch(self, on):
+        self.settings["profiles"] = {**self.settings.get("profiles", {}), "watch": bool(on)}
+        try:
+            save_settings(self.settings)
+        except Exception:
+            pass                # the switch still works for this session, it just will not stick
+
+    def watch_games(self):
+        """One daemon thread for the session: poll image names, decide back on the Tk thread."""
+        while not self._closing:
+            time.sleep(self.AUTO_POLL)
+            watch = self._watch
+            if not watch:
+                continue
+            try:
+                found, exes = self._poll_names({n for n, _p in watch}, {n for n, p in watch if p})
+            except Exception:
+                continue    # one psutil error must not end auto mode for the rest of the session
+            if not self.safe_after(lambda: self._watch_poll(found, exes)):
+                return      # window gone: nothing left to fire, and nothing to undo
+
+    @staticmethod
+    def _poll_names(wanted, need_exe):
+        """Image names only on the hot path; an exe is read for the names that matched."""
+        found = {}
+        for p in psutil.process_iter(["name"]):
+            name = (p.info.get("name") or "").lower()
+            if name in wanted:
+                found.setdefault(name, []).append(p.pid)
+        exes = {}
+        for name, pids in found.items():
+            if name not in need_exe:
+                continue
+            for pid in pids:
+                try:
+                    exe = (psutil.Process(pid).exe() or "").lower()
+                except psutil.Error:
+                    continue    # protected process: its image name has to do
+                exes.setdefault(name, set()).add(exe)
+        return found, exes
+
+    def _watch_poll(self, found, exes):
+        """Apply at most one profile per poll, from a name seen in two consecutive polls."""
+        if not (self._watch and self.watch_on.get() and self.access != "expired"):
+            self._auto_seen, self._auto_pending, self._auto_fired = set(), set(), set()
+            self._auto_primed = False
+            return
+        paths = dict(self._watch)                 # image name -> game path, "" when unknown
+        matched = set()
+        for name in paths.keys() & found.keys():
+            want, seen = paths[name], exes.get(name) or set()
+            if want and seen and want not in seen:
+                continue        # same image name, another program: javaw.exe is every Java tool
+            matched.add(name)
+        if not self._auto_primed:
+            # whatever is already running when SpaceFlex starts is the baseline, not a launch
+            self._auto_primed = True
+            self._auto_seen, self._auto_pending = matched, set()
+            return
+        ready = (matched & self._auto_pending) - self._auto_fired
+        appeared = matched - self._auto_seen
+        self._auto_seen, self._auto_pending = matched, appeared
+        self._auto_fired &= matched                 # a game that exits may fire again
+        if not ready:
+            return
+        name = sorted(ready)[0]                     # one per poll: two boosts would supersede
+        self._auto_fired.add(name)
+        pf = next(pf for pf in self.profiles
+                  if pf.get("auto") and pf["process"].strip().lower() == name)
+        self.auto_activate(pf, named_only=bool(paths[name]) and not exes.get(name))
+
+    def auto_activate(self, pf, named_only=False):
+        """Apply a profile because its game started - nothing a game start cannot justify.
+
+        close is [] and launch is None on purpose: _boost() runs close_processes() and
+        os.startfile(), and a game that crashes on start would then be relaunched forever
+        and close other apps with nobody having clicked anything. start_boost() sees this
+        exactly like a manual ACTIVATE, so the journal records the first was and the undo
+        offer still works.
+        """
+        note = "  (GENERIC NAME - CONFIRM THE GAME PATH)" if named_only else ""
+        self.notify(f"{pf['name'].upper()} STARTED - APPLYING PROFILE{note}")
+        self.start_boost(pf.get("plan", False), pf.get("gamemode", False), [], None,
+                         pf["process"] if pf.get("boost") else None,
                          pf.get("path") if pf.get("gpu") else None)
 
     # ---- network
