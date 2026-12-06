@@ -335,8 +335,50 @@ def set_high_performance():
 
 
 def set_windows_game_mode(on):
-    k = winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\GameBar")
-    winreg.SetValueEx(k, "AutoGameModeEnabled", 0, winreg.REG_DWORD, int(on))
+    """True/False sets it, None deletes the value so the Windows default applies again.
+
+    Returns True when the registry now holds the requested state.
+    """
+    if not winreg:
+        return False
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\GameBar") as k:
+            if on is None:
+                try:
+                    winreg.DeleteValue(k, "AutoGameModeEnabled")
+                except OSError:
+                    pass        # was never set - nothing to undo, and that is the goal
+            else:
+                winreg.SetValueEx(k, "AutoGameModeEnabled", 0, winreg.REG_DWORD, int(bool(on)))
+        return True
+    except OSError:
+        return False
+
+
+def active_power_plan():
+    """(guid, friendly name) of the scheme Windows is running, or ("", "") if unknown."""
+    try:
+        out = powercfg("/getactivescheme").stdout or ""
+    except Exception:
+        return "", ""
+    guid = find_guid(out)
+    if not guid:
+        return "", ""
+    name = out
+    if "(" in out and ")" in out:
+        name = out[out.find("(") + 1:out.rfind(")")]
+    return guid, name.strip()
+
+
+def game_mode_state():
+    """True/False as Windows has it stored, or None when it was never set."""
+    if not winreg:
+        return None
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\GameBar") as k:
+            return bool(winreg.QueryValueEx(k, "AutoGameModeEnabled")[0])
+    except OSError:
+        return None
 
 
 # ---- profiles + benchmark helpers
@@ -1060,6 +1102,11 @@ class Toggle(ctk.CTkButton):
         if self.on_flip:
             self.on_flip(self.is_on)
 
+    def set_state(self, on):
+        """Show a state read from Windows, without firing the click callback."""
+        self.is_on = bool(on)
+        self._paint()
+
     def get(self):
         return self.is_on
 
@@ -1100,6 +1147,8 @@ class App(ctk.CTk):
         except Exception:
             pass
         self.prev_plan = None
+        self.prev_game_mode = None
+        self._gm_saved = False
         self.bench_cells = []
         self._closing = False
         self.settings = load_settings()
@@ -1234,6 +1283,8 @@ class App(ctk.CTk):
         self.pages[name].grid(row=0, column=1, sticky="nsew")
         if name == "BACKGROUND" and hasattr(self, "bg_list"):
             self.refresh_background()
+        if name == "GAME MODE" and hasattr(self, "sw_plan"):
+            self.after(10, self.refresh_game_state)
 
     def head(self, fr, title, sub):
         ctk.CTkLabel(fr, text=title, font=("Consolas", 22, "bold"), text_color=TEXT).pack(
@@ -1382,8 +1433,10 @@ class App(ctk.CTk):
     def pg_game(self, fr):
         self.head(fr, "GAME MODE", "FREE RESOURCES BEFORE YOU PLAY. EVERYTHING IS REVERSIBLE.")
         p = self.panel(fr, "System tweaks")
-        self.sw_plan = self._toggle_row(p, "High Performance power plan")
-        self.sw_gm = self._toggle_row(p, "Windows Game Mode")
+        # built OFF and filled in from the real system state whenever the page opens,
+        # so it never claims a tweak is on when Windows is not actually running it
+        self.sw_plan = self._toggle_row(p, "High Performance power plan", on=False)
+        self.sw_gm = self._toggle_row(p, "Windows Game Mode", on=False)
 
         p = self.panel(fr, "Close background apps  (save your work first)")
         top = ctk.CTkFrame(p, fg_color="transparent")
@@ -1411,10 +1464,10 @@ class App(ctk.CTk):
         self.build_bench(fr)
         self.refresh_apps()
 
-    def _toggle_row(self, parent, label):
+    def _toggle_row(self, parent, label, on=True):
         r = ctk.CTkFrame(parent, fg_color="transparent")
         r.pack(fill="x", padx=14, pady=(0, 10))
-        t = Toggle(r, on=True)
+        t = Toggle(r, on=on)
         t.pack(side="left")
         ctk.CTkLabel(r, text=label, font=MONO, text_color=TEXT).pack(side="left", padx=(12, 0))
         return t
@@ -1450,8 +1503,34 @@ class App(ctk.CTk):
         self.start_boost(self.sw_plan.get(), self.sw_gm.get(), close)
 
     def restore(self):
-        powercfg("/setactive", self.prev_plan or BALANCED)
-        self.game_status.configure(text="POWER PLAN RESTORED")
+        """Undo exactly what ACTIVATE changed - nothing more, and no stale values."""
+        done, failed = [], []
+        if self.prev_plan:
+            if powercfg("/setactive", self.prev_plan).returncode == 0:
+                done.append("POWER PLAN")
+            else:
+                failed.append("POWER PLAN")
+            self.prev_plan = None
+        if self._gm_saved:
+            # prev_game_mode may be None (never configured) - that deletes the value
+            if set_windows_game_mode(self.prev_game_mode):
+                done.append("GAME MODE")
+            else:
+                failed.append("GAME MODE")
+            self._gm_saved, self.prev_game_mode = False, None
+        parts = [f"RESTORED {x}" for x in done] + [f"COULD NOT RESTORE {x}" for x in failed]
+        self.game_status.configure(text="   |   ".join(parts) or "NOTHING TO RESTORE")
+        self.refresh_game_state()
+
+    def refresh_game_state(self):
+        """Point the toggles at what Windows is actually doing right now."""
+        if not hasattr(self, "sw_plan"):
+            return
+        guid, name = active_power_plan()
+        # a duplicated High Performance scheme keeps its own GUID but the same name
+        high = bool(guid) and (guid.lower() == HIGH_PERF or "high performance" in name.lower())
+        self.sw_plan.set_state(high)
+        self.sw_gm.set_state(bool(game_mode_state()))
 
     def boost(self):
         name = self.game_menu.get()
@@ -1524,9 +1603,11 @@ class App(ctk.CTk):
         if plan:
             self.prev_plan = self.prev_plan or find_guid(powercfg("/getactivescheme").stdout)
             msgs.append("POWER PLAN OK" if set_high_performance() else "POWER PLAN UNCHANGED")
-        if gm and winreg:
-            set_windows_game_mode(True)
-            msgs.append("GAME MODE ON")
+        if gm:
+            if not self._gm_saved:          # remember it once, before we change it
+                self.prev_game_mode = game_mode_state()
+                self._gm_saved = True
+            msgs.append("GAME MODE ON" if set_windows_game_mode(True) else "GAME MODE FAILED")
         closed = close_processes(set(close))
         if closed:
             msgs.append(f"{closed} PROCESSES CLOSED")
@@ -1552,6 +1633,7 @@ class App(ctk.CTk):
                 miss = text + "  PRIORITY NOT SET (GAME NOT FOUND OR PROTECTED)"
                 self.safe_after(lambda: self.notify(miss))
         self.safe_after(self.refresh_apps)
+        self.safe_after(self.refresh_game_state)
 
     # ---- profiles
     def pg_profiles(self, fr):
@@ -2537,13 +2619,19 @@ class App(ctk.CTk):
 
     def _clean(self, chosen):
         freed = skipped = 0
+        bin_kept = False
         for name in chosen:
             if name == RECYCLE:
-                freed += self.found[name][1]
+                # measure it rather than trusting it: only bytes that actually left the
+                # bin count as freed, and a failed empty is reported as such
+                before = recycle_size()
                 try:
                     ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, 0x7)
                 except Exception:
                     pass
+                got = max(before - recycle_size(), 0)
+                freed += got
+                bin_kept = bin_kept or bool(before and not got)
                 continue
             for f in self.found[name][0]:
                 s = fsize(f)
@@ -2552,7 +2640,11 @@ class App(ctk.CTk):
                     freed += s
                 except OSError:
                     skipped += 1
-        msg = f"DONE - {fmt(freed)} FREED" + (f"   ({skipped} IN USE, SKIPPED)" if skipped else "")
+        msg = f"DONE - {fmt(freed)} FREED"
+        if skipped:
+            msg += f"   ({skipped} IN USE, SKIPPED)"
+        if bin_kept:
+            msg += "   |   RECYCLE BIN NOT EMPTIED"
         self.safe_after(lambda: (self.clean_status.configure(text=msg), self.scan_btn.configure(state="normal")))
 
     # ---- background
