@@ -62,17 +62,17 @@ These items were the focus of the rewrite. Each is now addressed in code, so the
   this machine: the row shows `RTX 4060 Laptop + Intel UHD`, 189 px of the ~320 px the row
   has for the value.
 
+- **trim_ram's reported bytes are the working set it released, not a system delta.** The
+  earlier finding described a `psutil.virtual_memory().available` delta taken after a
+  `time.sleep(0.6)`; that code is gone. `trim_ram` reads `WorkingSetSize` through
+  `GetProcessMemoryInfo` immediately before and after `EmptyWorkingSet` on each process,
+  counts a process only when the kernel accepted the trim, and sums the per-process drops.
+  A process that cannot be opened, whose trim is refused, or whose sizes cannot be read
+  contributes nothing. `test_trim_ram.py` pins it with a faked process table and a
+  deliberately wild `psutil.virtual_memory()` value that must not change the result;
+  restoring the system-delta behaviour makes two of its five tests fail.
+
 ## Still-real findings
-
-### Medium
-
-- **trim_ram's "freed" number is a post-sleep available-memory delta, not bytes actually trimmed.**
-  `trim_ram` computes `freed = psutil.virtual_memory().available - before` after a
-  `time.sleep(0.6)` following `EmptyWorkingSet` calls. That delta reflects the system's
-  available-memory state after the sleep, not the memory released by the targeted
-  processes, so on a busy or swapping system the reported "FREED ABOUT ..." can be
-  misleading. Combined with unprivileged runs where `OpenProcess`/`EmptyWorkingSet` silently
-  fail for many PIDs, the number is a weak proxy rather than a trustworthy trim meter.
 
 ### Low
 
