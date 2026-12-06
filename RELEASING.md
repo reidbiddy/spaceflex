@@ -1,50 +1,56 @@
 # Releasing SpaceFlex
 
-## One-time setup
+Already set up: the repo is `reidbiddy/spaceflex`, `UPDATE_CONFIG["github_repo"]`
+points at it, and `.github/workflows/release.yml` publishes the exe.
 
-1. Create a GitHub repo and push this folder to it.
-2. In `spaceflex.py`, set:
-   ```python
-   UPDATE_CONFIG = {"github_repo": "yourname/spaceflex", ...}
-   ```
-3. Install [Inno Setup 6](https://jrsoftware.org/isinfo.php) (free) to build the installer.
+## Every update (one double-click)
 
-## Every update
+**Double-click `release.bat`.** It does everything:
 
-1. Bump `APP_VERSION` at the top of `spaceflex.py`.
-2. Bump `AppVersion` at the top of `installer.iss` to match.
-3. Commit, then tag and push:
-   ```bat
-   git add -A
-   git commit -m "2.9.1"
-   git tag v2.9.1
-   git push --tags
-   ```
-4. GitHub Actions builds `dist\SpaceFlex.exe` and attaches it to the release.
+1. Bumps the patch version (`2.9.0` -> `2.9.1`) in `spaceflex.py` and `installer.iss`.
+   It only bumps when the current version is already tagged, so a version you
+   edited by hand ships as-is.
+2. Closes a running SpaceFlex copy (it would lock the build).
+3. Rebuilds `dist\SpaceFlex.exe`.
+4. Rebuilds `installer\SpaceFlex-Setup-<version>.exe`.
+5. Commits, tags `v<version>`, and pushes to GitHub.
 
-That's it. Anyone running an older build sees `UPDATE 2.9.1 - CLICK TO INSTALL` in
-the status bar, clicks it once, and the app replaces and restarts itself.
+GitHub Actions then builds the release exe and attaches it (~2 minutes). Any older
+installed copy shows `UPDATE <version> - CLICK TO INSTALL` in its status bar, and
+one click replaces and restarts it.
 
-## Local builds (no cmd needed)
+The tag is what triggers the release. If `release.bat` says it pushed but no release
+appears, check the **Actions** tab on GitHub for a failed run.
 
-- `run.bat` — runs the current source. Every code change is live immediately, no build.
-- `build.bat` — rebuilds `dist\SpaceFlex.exe` and launches it.
-- `release.bat` — rebuilds the exe **and** the installer in one click.
-- To use the DEV TOOLS page: `run.bat --dev` or `build.bat --dev`.
+## Local builds
+
+- `run.bat` — runs the current source. Code changes are live immediately, no build.
+- `build.bat` — rebuilds `dist\SpaceFlex.exe` and launches it (no version bump, no push).
+- `release.bat` — the full publish above.
+- DEV TOOLS page: `run.bat --dev` or `build.bat --dev`.
+
+## Manual equivalent
+
+```bat
+python bump_version.py
+pyinstaller --noconfirm SpaceFlex.spec
+"C:\Program Files\Inno Setup 7\ISCC.exe" installer.iss
+git add -A
+git commit -m "SpaceFlex 2.9.1"
+git tag v2.9.1
+git push origin main
+git push origin v2.9.1
+```
 
 ## Installer
 
-1. Run `build.bat` once so `dist\SpaceFlex.exe` is current.
-2. Open `installer.iss` in Inno Setup and press Build (or run
-   `"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss`).
-3. Ship `installer\SpaceFlex-Setup-<version>.exe`.
-
-It installs per-user to `%LOCALAPPDATA%\Programs\SpaceFlex`, so updates need no admin rights.
+Installs per-user to `%LOCALAPPDATA%\Programs\SpaceFlex`, so it needs no admin rights
+and can update itself in place. Ship `installer\SpaceFlex-Setup-<version>.exe`.
 
 ## Notes
 
-- The updater only trusts builds from the configured repo/feed. Keep `dev_tools` off
-  in shipped builds.
+- The updater only trusts builds from the configured repo and verifies the SHA-256
+  GitHub publishes for the asset.
+- Keep `LICENSE_CONFIG["dev_tools"] = False` in anything you sell.
 - Never delete an old release: older versions download that exact asset while updating.
-- Code signing is still separate. An unsigned exe works fine, but SmartScreen will warn
-  until you sign it.
+- Code signing is separate. An unsigned exe works, but SmartScreen warns until signed.

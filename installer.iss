@@ -3,7 +3,7 @@
 ; Bump AppVersion below to match APP_VERSION in spaceflex.py before each release.
 
 #define AppName "SpaceFlex"
-#define AppVersion "2.9.0"
+#define AppVersion "2.9.1"
 #define AppPublisher "SpaceFlex"
 #define AppExeName "SpaceFlex.exe"
 
