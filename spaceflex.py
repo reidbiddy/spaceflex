@@ -1317,12 +1317,15 @@ class App(ctk.CTk):
         # background threads call this instead of self.after(0, ...) so a thread
         # that finishes after the window has started closing can't raise
         # "main thread is not in main loop"
+        # Returns False when the callback was dropped so the worker can undo any
+        # bookkeeping it set up for that callback.
         if self._closing:
-            return
+            return False
         try:
             self.after(0, func)
+            return True
         except (RuntimeError, tk.TclError):
-            pass                # window already destroyed - nothing left to update
+            return False                # window already destroyed - nothing left to update
 
     def background_scan(self, kind, work, done, skip_if_busy=False):
         # psutil walks and subprocess calls belong here, not on the Tk thread; done()
@@ -1343,7 +1346,13 @@ class App(ctk.CTk):
                 if self._scan_gen.get(kind) == gen:     # a newer scan took over otherwise
                     self._scan_busy[kind] = False
                     done(result)
-            self.safe_after(apply)
+
+            if not self.safe_after(apply):
+                # The callback can never run, so release the flag from here instead.
+                # Otherwise a dropped dispatch leaves the page stuck on SCANNING with its
+                # buttons disabled, and skip_if_busy freezes the top-5 refresh for good.
+                if self._scan_gen.get(kind) == gen:
+                    self._scan_busy[kind] = False
 
         threading.Thread(target=runner, daemon=True).start()
 
