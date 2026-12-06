@@ -12,6 +12,21 @@ Single-file CustomTkinter PC optimizer. All code lives in `spaceflex.py` (~3,000
   already caused "which build am I running" confusion here.
 - Version lives in `APP_VERSION` in `spaceflex.py`. Current release: 2.9.4.
 
+## `C:\Users\retro\Downloads\spaceflex` is a junction, not a copy
+
+That path is a Windows **directory junction** to this checkout — the same directory, the
+same `.git`, the same `dist/`. Do not treat it as a second working copy: never copy files
+between the two paths, never clone into it, never "reconcile" them with git, and never
+run a release from one while editing in the other. Edits through either path are the same
+files.
+
+Removing the junction only unlinks the name; the real files stay in the project folder.
+Verified on this machine against a throwaway target: `rm -rf <junction>`, `cmd /c rmdir
+"<junction>"` and PowerShell `Remove-Item -Recurse` each removed the link and left the
+target's contents intact. Prefer `cmd /c rmdir "C:\Users\retro\Downloads\spaceflex"`
+with no trailing separator, and never delete *through* the junction to clean up the
+checkout.
+
 ## Build
 
 ```
