@@ -55,10 +55,14 @@ These items were the focus of the rewrite. Each is now addressed in code, so the
   GPU" -> "RTX 4060 Laptop", "Intel(R) UHD Graphics" -> "Intel UHD") and joined with
   " + " when the result fits `GPU_LABEL_MAX` (34), so a hybrid laptop reads
   `RTX 4060 Laptop + Intel UHD` instead of `RTX 4060 Laptop +1`. Too long and it falls back
-  to the main adapter plus ` +N`, as before. A named model now outranks a generic
-  "... Graphics" entry, so `AMD Radeon RX 7900 XTX +1` wins over `AMD Radeon +1`, and
-  basic/remote adapters still sort last and are not counted when a real adapter exists.
-  Verified against fixed name sets (both fit, too long, single, basic-only, none) and on
+  to the main adapter plus ` +N`, as before. Ordering stays with Windows' reported order
+  (basic/remote adapters last): no name pattern decides which card is "main", because a
+  model number is not evidence of one - `Intel UHD 630` is integrated, `TITAN Xp` is not,
+  and an earlier digit-based rule ranked the former first. Two names that compact to the
+  same text collapse to one and fall back to ` +N`, so a pair never reads as one adapter
+  listed twice.
+  Verified against fixed name sets (both fit, too long, single, basic-only, none,
+  `TITAN Xp` + `Intel UHD 630` in both orders, and two names that compact alike) and on
   this machine: the row shows `RTX 4060 Laptop + Intel UHD`, 189 px of the ~320 px the row
   has for the value.
 

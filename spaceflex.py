@@ -755,16 +755,23 @@ def gpu_name():
         low = n.lower()
         return any(tag in low for tag in GPU_BASIC)
 
-    # real adapters before basic/remote ones, and a named model ("... RX 7900 XTX",
-    # "... RTX 4060") before a generic "... Graphics", which is the integrated GPU; ties
-    # keep the order Windows reported, so nothing is reordered without a reason
-    ordered = sorted(names, key=lambda n: (is_basic(n), not any(c.isdigit() for c in n)))
+    # real adapters before basic/remote ones, otherwise Windows' own order. Nothing here
+    # guesses which card is faster: a model number is not evidence of one ("Intel UHD 630"
+    # is integrated, "TITAN Xp" is not), so no name pattern may promote an adapter.
+    ordered = sorted(names, key=is_basic)
     real = [n for n in ordered if not is_basic(n)] or ordered[:1]
-    short = [_gpu_short(n) for n in real]
+    short = []
+    for n in real:
+        s = _gpu_short(n)
+        # two different names can compact to the same text ("AMD Radeon(TM) Graphics" and
+        # "AMD Radeon Graphics"); showing it twice would read as one adapter listed twice
+        if s.lower() not in {seen.lower() for seen in short}:
+            short.append(s)
+    collapsed = len(real) - len(short)
     joined = " + ".join(short)
-    if len(joined) <= GPU_LABEL_MAX:
+    if not collapsed and len(joined) <= GPU_LABEL_MAX:
         return joined                  # a hybrid laptop fits both adapters on the row
-    base = short[0]                    # too long: name the main one and count the rest
+    base = short[0]                    # too long, or two names compact to one: name + count
     extra = len(real) - 1
     suffix = f" +{extra}" if extra else ""
     room = GPU_LABEL_MAX - len(suffix)
