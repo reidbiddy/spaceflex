@@ -30,9 +30,6 @@ These items were the focus of the rewrite. Each is now addressed in code, so the
 
 ### Medium
 
-- **trim_ram's "freed" number is a before/after available-memory delta, not bytes actually trimmed.**
-  `trim_ram` computes `freed = psutil.virtual_memory().available - before` after a `time.sleep(0.6)` following `EmptyWorkingSet` calls. That delta reflects the system's available-memory state after the sleep, not the memory released by the targeted processes, so on a busy or swapping system the reported "FREED ABOUT ..." can be misleading. Combined with unprivileged runs where `OpenProcess`/`EmptyWorkingSet` silently fail for many PIDs, the number is a weak proxy rather than a trustworthy trim meter.
-
 - **set_startup writes a 13-byte REG_BINARY blob with a magic/flag prefix.**
   `set_startup` writes `(b"\x02" if on else b"\x03") + b"\x00" * 11`. The 0x02/0x03 byte is the "approved" state toggle used by this app, and the remaining 11 zero bytes are a fixed-size filler for the 13-byte structure. That is fine as an app-owned flag, but it is not the documented Windows `StartupApproved\Run` layout a reader would infer from the key path alone; if the meaning of those bytes ever drifts from what Windows expects for that key, startup-item "on/off" behavior can diverge from the registry UI.
 
