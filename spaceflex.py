@@ -162,7 +162,7 @@ def set_startup(hn, name, on):
         winreg.SetValueEx(k, name, 0, winreg.REG_BINARY, (b"\x02" if on else b"\x03") + b"\x00" * 11)
 
 
-HIGH_PERF = "8c5e7fda-e8bf-4a96-9a85-a69e23a8c635"
+HIGH_PERF = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
 BALANCED = "381b4222-f694-41f0-9685-ff5bb260df2e"
 
 # ------------------------------------------------------------ background apps
@@ -351,11 +351,34 @@ def find_guid(text):
     return next((t for t in text.split() if len(t) == 36 and t.count("-") == 4), None)
 
 
+def find_plan(needle):
+    """GUID of the first scheme whose name contains needle, or None."""
+    out = (powercfg("-list").stdout or "").replace("\x00", "")
+    for line in out.splitlines():
+        if needle in line.lower():
+            guid = find_guid(line)
+            if guid:
+                return guid
+    return None
+
+
 def set_high_performance():
+    """Switch to High Performance, copy the stock scheme at most once, report the truth.
+
+    True only when Windows is actually running a High Performance plan afterwards. On
+    machines that hide or lack the stock scheme, the copy an earlier click made is reused
+    instead of adding another scheme every time.
+    """
+    guid, name = active_power_plan()
+    if guid and (guid.lower() == HIGH_PERF or "high performance" in name.lower()):
+        return True                         # already applied - nothing to copy
     if powercfg("/setactive", HIGH_PERF).returncode == 0:
         return True
-    guid = find_guid(powercfg("-duplicatescheme", HIGH_PERF).stdout)
-    return bool(guid) and powercfg("/setactive", guid).returncode == 0
+    existing = find_plan("high performance")
+    if existing and powercfg("/setactive", existing).returncode == 0:
+        return True                         # the copy a previous click created
+    copy = find_guid(powercfg("-duplicatescheme", HIGH_PERF).stdout or "")
+    return bool(copy) and powercfg("/setactive", copy).returncode == 0
 
 
 def set_windows_game_mode(on):
