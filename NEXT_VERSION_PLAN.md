@@ -28,7 +28,12 @@ confirmed, honest numbers. Never run `psutil.process_iter`, `subprocess`, `power
   `App`: `check_pending_undo()` → `background_scan("undo")` → `_pending_undo_done()`,
   `undo_last_session()`, `undo_badge()`, bottom-bar `undo_lbl`. `start_boost()` writes the record
   before the worker starts; `_restore_worker()` settles it per restored kind.
-- **Idea 3 — self-firing profiles: not started.**
+- **Idea 3 — self-firing profiles: IMPLEMENTED in the working tree**, not released. Per-profile
+  `"auto"` plus a `WATCH FOR GAMES` master switch at `settings["profiles"]["watch"]`;
+  `App.watch_games()` polls image names on one daemon thread, `_poll_names()` reads an exe only for
+  names that matched, and `_watch_poll()` decides on the Tk thread: two consecutive sightings, one
+  profile per poll, and whatever is already running at startup is the baseline, never a launch.
+  `auto_activate()` hard-codes `close=[]` and `launch=None`; gated on `access != "expired"`.
 
 ---
 
