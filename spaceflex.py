@@ -105,13 +105,20 @@ class RBInfo(ctypes.Structure):
 
 
 def recycle_size():
+    """Bytes held by the Recycle Bin, or None when the shell cannot report it.
+
+    A genuinely empty bin and a failed query both used to come back as 0, so the CLEANER
+    page showed "0 B" whether it had measured nothing or could not measure at all.
+    """
     try:
         i = RBInfo()
         i.cbSize = ctypes.sizeof(i)
-        ctypes.windll.shell32.SHQueryRecycleBinW(None, ctypes.byref(i))
+        rc = ctypes.windll.shell32.SHQueryRecycleBinW(None, ctypes.byref(i))
+        if rc != 0:                 # S_OK is 0; anything else means the query failed
+            return None
         return int(i.size)
     except Exception:
-        return 0
+        return None
 
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -2683,8 +2690,11 @@ class App(ctk.CTk):
         self.disk_btn.configure(state="normal")
 
     def reveal(self, path):
+        # Argument list, no shell: a scanned file name containing quotes or cmd
+        # metacharacters must reach explorer as data, not be parsed by cmd.exe.
+        # explorer returns 1 even when it succeeds, so the exit code is ignored.
         try:
-            subprocess.run(f'explorer /select,"{path}"', shell=True)
+            subprocess.run(["explorer", f"/select,{path}"], shell=False)
         except Exception:
             pass
 
@@ -2703,6 +2713,7 @@ class App(ctk.CTk):
                                             border_color=BORDER)
         self.clist.pack(fill="both", expand=True, padx=26, pady=14)
         self.found, self.cvars = {}, {}
+        self._recycle_unknown = False
 
     def scan(self):
         self.scan_btn.configure(state="disabled")
@@ -2716,7 +2727,9 @@ class App(ctk.CTk):
             files = collect(paths)
             res[name] = (files, sum(fsize(f) for f in files))
         if winreg:
-            res[RECYCLE] = ([], recycle_size())
+            bin_size = recycle_size()
+            self._recycle_unknown = bin_size is None
+            res[RECYCLE] = ([], bin_size or 0)
         self.safe_after(lambda: self._scan_done(res))
 
     def _scan_done(self, res):
@@ -2725,7 +2738,9 @@ class App(ctk.CTk):
         self.found, self.cvars, total = res, {}, 0
         for name, (files, size) in res.items():
             total += size
-            cb = checkbox(self.clist, f"{name:<22} {fmt(size):>10}" + (f"   {len(files)} files" if files else ""))
+            # "N/A" rather than "0 B" when the shell could not report the bin at all
+            shown = "N/A" if name == RECYCLE and self._recycle_unknown else fmt(size)
+            cb = checkbox(self.clist, f"{name:<22} {shown:>10}" + (f"   {len(files)} files" if files else ""))
             cb.select()
             cb.pack(anchor="w", pady=7, padx=12)
             self.cvars[name] = cb
@@ -2741,7 +2756,7 @@ class App(ctk.CTk):
 
     def _clean(self, chosen):
         freed = skipped = 0
-        bin_kept = False
+        bin_kept = bin_unknown = False
         for name in chosen:
             if name == RECYCLE:
                 # measure it rather than trusting it: only bytes that actually left the
@@ -2751,9 +2766,14 @@ class App(ctk.CTk):
                     ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, 0x7)
                 except Exception:
                     pass
-                got = max(before - recycle_size(), 0)
-                freed += got
-                bin_kept = bin_kept or bool(before and not got)
+                after = recycle_size()
+                if before is None or after is None:
+                    # cannot measure it, so claim no bytes and say so
+                    bin_unknown = True
+                else:
+                    got = max(before - after, 0)
+                    freed += got
+                    bin_kept = bin_kept or bool(before and not got)
                 continue
             for f in self.found[name][0]:
                 s = fsize(f)
@@ -2767,6 +2787,8 @@ class App(ctk.CTk):
             msg += f"   ({skipped} IN USE, SKIPPED)"
         if bin_kept:
             msg += "   |   RECYCLE BIN NOT EMPTIED"
+        if bin_unknown:
+            msg += "   |   RECYCLE BIN SIZE UNKNOWN - NOT COUNTED"
         self.safe_after(lambda: (self.clean_status.configure(text=msg), self.scan_btn.configure(state="normal")))
 
     # ---- background
