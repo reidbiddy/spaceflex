@@ -481,18 +481,69 @@ TEMPLATES = {"Fortnite": "FortniteClient-Win64-Shipping.exe", "Roblox": "RobloxP
              "Minecraft (Java)": "javaw.exe", "League of Legends": "League of Legends.exe"}
 
 
+# ---- single instance
+# journal.json and profiles.json are whole-file rewrites built from a read, so the autostart
+# copy and a manual launch can each write over the other's records. One named mutex per login
+# session keeps a second copy from starting at all; it wakes the copy already running instead.
+INSTANCE_MUTEX = None
+ERROR_ALREADY_EXISTS = 183
+
+
+def claim_single_instance(name="Local\\SpaceFlex_instance"):
+    """True when this process owns the app's mutex, False when another copy already does."""
+    global INSTANCE_MUTEX
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+        k32.CreateMutexW.restype = ctypes.c_void_p
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        h = k32.CreateMutexW(None, False, name)
+        if not h:
+            return True                 # cannot tell who is running - do not stop the app
+        if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+            k32.CloseHandle(h)
+            return False
+        INSTANCE_MUTEX = h              # held open for the life of the process, and no longer
+        return True
+    except Exception:
+        return True
+
+
+def set_aside_unreadable(path):
+    """Keep the bytes of a file that cannot be parsed, so the next save cannot erase them."""
+    try:
+        os.replace(path, path + ".bak")
+    except OSError:
+        pass
+
+
 def load_profiles():
+    """Saved profiles, or [] when there are none.
+
+    A profiles.json that exists but cannot be parsed is moved to profiles.json.bak rather
+    than reported as "no profiles": the next save would otherwise overwrite the only copy.
+    """
     try:
         with open(PROFILE_FILE, encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
+            data = json.load(f)
+    except FileNotFoundError:
         return []
+    except Exception:
+        set_aside_unreadable(PROFILE_FILE)
+        return []
+    if not isinstance(data, list):
+        set_aside_unreadable(PROFILE_FILE)
+        return []
+    return data
 
 
 def save_profiles(profiles):
+    """Replace profiles.json atomically: a crash mid-write leaves the previous file intact."""
     os.makedirs(CONFIG_DIR, exist_ok=True)
-    with open(PROFILE_FILE, "w", encoding="utf-8") as f:
+    tmp = PROFILE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(profiles, f, indent=2)
+    os.replace(tmp, PROFILE_FILE)
 
 
 # ---- undo journal
@@ -3853,5 +3904,11 @@ def clean_stale_update():
 
 
 if __name__ == "__main__":
+    if not claim_single_instance():
+        # a manual launch is told why nothing opened; the autostart copy stays silent
+        if "--minimized" not in sys.argv:
+            messagebox.showinfo(APP_NAME, "SpaceFlex is already running - look for its window "
+                                          "in the taskbar.")
+        sys.exit(0)
     clean_stale_update()
     App().mainloop()

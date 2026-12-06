@@ -14,6 +14,21 @@ These items were the focus of the rewrite. Each is now addressed in code, so the
 
 ## Fixed since this pass
 
+- **One copy runs at a time, and `profiles.json` survives a crash mid-save.** A named mutex
+  (`claim_single_instance`, `Local\SpaceFlex_instance`) is taken in `__main__` before the
+  window is built; a second launch - the autostart copy plus a manual double-click - exits
+  immediately, and a manual launch gets a message pointing at the taskbar. `journal.json`
+  and `profiles.json` are whole-file rewrites built from a read, so two copies could drop
+  each other's undo record or profile list. The first window is deliberately not raised:
+  `FindWindowW`/`ShowWindow` on a window found by title hung for 90 s in testing, so the
+  message replaces it. `save_profiles` now writes `profiles.json.tmp` and `os.replace`s it,
+  the way `save_journal` already did, and `load_profiles` moves a file that will not parse
+  (or is not a list) to `profiles.json.bak` instead of reporting "no profiles" and letting
+  the next save overwrite the only copy. `test_single_instance.py` holds the mutex, has a
+  real second Python process report BUSY, then FREE once the handle is closed, and checks
+  the guard runs before `App()`; `test_profiles_atomic.py` makes `json.dump` die mid-write
+  and confirms the previous file still loads, and checks the `.bak` bytes for a truncated
+  file and a wrong-shaped one. The messagebox itself is not exercised headlessly.
 - **reveal no longer goes through a shell.** It now runs
   `subprocess.run(["explorer", f"/select,{path}"], shell=False)`, so a scanned file name
   containing quotes or cmd metacharacters reaches explorer as data. Verified by capturing
