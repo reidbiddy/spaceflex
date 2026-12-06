@@ -535,7 +535,7 @@ GUMROAD_SALES = "https://api.gumroad.com/v2/sales"
 # Point ONE of these at where you publish builds, then the app updates itself from then on.
 # github_repo is easiest: create a repo, push, tag a release, and GitHub hosts the exe for you.
 UPDATE_CONFIG = {
-    "github_repo": "",         # e.g. "yourname/spaceflex" - newest GitHub release
+    "github_repo": "reidbiddy/spaceflex",   # newest GitHub release is the update source
     "feed_url": "",            # or a JSON: {"version", "url", "sha256", "notes"}
     "check_on_start": True,
 }
