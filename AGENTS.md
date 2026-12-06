@@ -1,0 +1,70 @@
+# SpaceFlex — agent instructions
+
+Single-file CustomTkinter PC optimizer. All code lives in `spaceflex.py` (~3,000 lines);
+`release.py` builds and publishes it.
+
+## One repo, one working copy
+
+- Source of truth: `https://github.com/reidbiddy/spaceflex`, default branch `main`.
+- Work in a single clone of that repo. Do not keep parallel copies or re-created
+  histories; pull before you start and push what you commit. If two folders exist,
+  `git status` in both and reconcile before touching code — divergent clones have
+  already caused "which build am I running" confusion here.
+- Version lives in `APP_VERSION` in `spaceflex.py`. Current release: 2.9.4.
+
+## Build
+
+```
+python release.py --dry-run     # build only: no bump, no publish
+```
+
+- Produces `dist/SpaceFlex.exe` (onefile, windowed) from the tracked `SpaceFlex.spec`.
+- The build **requires `spaceflex.ico`**: both `release.py` and the spec exit with the
+  missing path rather than silently building an unbranded exe.
+- Build from the spec, never by handing PyInstaller `spaceflex.py` — that rewrites the
+  spec with this machine's absolute paths.
+
+## Release
+
+```
+python release.py               # from main: bump patch, build, commit, push, gh release
+python release.py 3.0.0         # explicit version
+```
+
+- The bump is committed to `spaceflex.py` and pushed **before** the release is created,
+  and `commit_bump()` refuses to run off the default branch — the version must land on
+  `main`, because the tag points at its head.
+- `gh` must be signed in (`gh auth status`); `release.py` finds `gh.exe` in
+  `C:\Program Files\GitHub CLI` even when it is not on `PATH`.
+- Publish only when the user asks. A real release reaches every install: the app's
+  updater reads `releases/latest`, and the asset must be named `SpaceFlex.exe`.
+- **There is no CI publisher.** A tag-triggered GitHub Actions workflow was removed on
+  purpose; do not reintroduce one without also removing `release.py`'s `gh release`
+  upload, or two builds race for the same tag.
+
+## Editing rules that have already bitten us
+
+- **Tk thread safety:** never run `psutil.process_iter`, `subprocess`, `powercfg` or
+  `winreg` work on the Tk thread. Use the worker + `self.safe_after(...)` pattern; see
+  `background_scan()` with its generation counters and `_scan_busy` bookkeeping.
+  `safe_after()` returns False when the window is gone — callers that set state must
+  undo it on False.
+- Long scans must not pile up: `background_scan(..., skip_if_busy=True)` for the 2-second
+  tick, and every "SCANNING…" state needs a path back to a populated or empty state.
+- Report only confirmed effects: `close_processes()` counts processes verified exited by
+  `psutil.wait_procs`, and `_bg_close()` re-checks a pid's name before killing it.
+- Licensing: blank `LICENSE_CONFIG["product_id"]`/`product_permalink` means the app runs
+  as an unrestricted developer build; filling them activates the premium gate. Only one
+  of those is intended per release — ask before changing them.
+
+## Verifying changes
+
+- `python -m py_compile spaceflex.py` always.
+- `python release.py --dry-run` for anything touching the build, then check the exe:
+  `pefile` reporting 7 `RT_ICON` entries and `spaceflex.ico` present in the bundle.
+- A GUI smoke test needs a real `mainloop()`. Driving the app with `update()` in a loop
+  drops worker `after()` callbacks and makes async pages look stuck when they are fine.
+- Do **not** exercise `boost()`, `activate()`, CLOSE SELECTED or a RESTORE of real prior
+  state in automated tests: they change the user's power plan, registry and processes.
+- The exe is windowed and silent on errors. Run `python spaceflex.py` when you need
+  tracebacks.
