@@ -25,6 +25,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(ROOT, "spaceflex.py")
 EXE = os.path.join(ROOT, "dist", "SpaceFlex.exe")
 ICON = os.path.join(ROOT, "spaceflex.ico")
+SPEC = os.path.join(ROOT, "SpaceFlex.spec")
 VER_RE = re.compile(r'^APP_VERSION = "([0-9]+(?:\.[0-9]+)*)"$', re.M)
 REPO_RE = re.compile(r'"github_repo":\s*"([^"]*)"')
 NUMVER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
@@ -79,11 +80,17 @@ def build():
     if not os.path.isfile(ICON):
         sys.exit(f"Missing {ICON} - the exe icon and the in-app window icon both come "
                  "from it, so refusing to build without it")
-    cmd = [sys.executable, "-m", "PyInstaller", "--onefile", "--windowed",
-           "--collect-all", "customtkinter", "--collect-all", "psutil",
-           "--noconfirm", "--name", "SpaceFlex",
-           "--icon", ICON, "--add-data", f"{ICON}{os.pathsep}."]
-    cmd.append(SRC)
+    if os.path.isfile(SPEC):
+        # Build from the tracked spec. Handing PyInstaller the script instead makes it
+        # rewrite SpaceFlex.spec with this machine's absolute paths, undoing the fix
+        # that lets a fresh clone build.
+        cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", SPEC]
+    else:
+        cmd = [sys.executable, "-m", "PyInstaller", "--onefile", "--windowed",
+               "--collect-all", "customtkinter", "--collect-all", "psutil",
+               "--noconfirm", "--name", "SpaceFlex",
+               "--icon", ICON, "--add-data", f"{ICON}{os.pathsep}."]
+        cmd.append(SRC)
     if run(cmd).returncode != 0 or not os.path.isfile(EXE):
         sys.exit("Build failed - nothing was published")
 
