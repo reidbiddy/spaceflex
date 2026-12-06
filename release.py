@@ -95,13 +95,31 @@ def build():
         sys.exit("Build failed - nothing was published")
 
 
+def default_branch():
+    """The repo's default branch as GitHub sees it (origin/HEAD), or None if unknown."""
+    done = subprocess.run(["git", "symbolic-ref", "--quiet", "--short",
+                           "refs/remotes/origin/HEAD"], cwd=ROOT, capture_output=True, text=True)
+    if done.returncode != 0:
+        return None
+    name = done.stdout.strip().split("/", 1)[-1]
+    return name or None
+
+
 def commit_bump(version):
     if not os.path.isdir(os.path.join(ROOT, ".git")):
         return
+    branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], quiet=True).stdout.strip()
+    target = default_branch()
+    if target and branch != target:
+        # The tag is created on the default branch, so the bump has to land there too.
+        sys.exit(f"On branch '{branch}' but this repo's default branch is '{target}'. "
+                 f"Switch to {target} and run again - nothing was bumped or published.")
     run(["git", "add", SRC], quiet=True)
     done = run(["git", "commit", "-m", f"Release {version}"], quiet=True)
     if done.returncode == 0:
-        run(["git", "push"], quiet=True)
+        # Push the branch explicitly: a bare `git push` follows this checkout's upstream,
+        # which is not necessarily the branch the release tag will point at.
+        run(["git", "push", "origin", f"HEAD:{target or branch}"], quiet=True)
 
 
 def publish(repo, version):
