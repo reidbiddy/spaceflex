@@ -164,6 +164,7 @@ def set_startup(hn, name, on):
 
 HIGH_PERF = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
 BALANCED = "381b4222-f694-41f0-9685-ff5bb260df2e"
+PLAN_NAME = "SpaceFlex High Performance"   # ASCII marker for our copy of the plan
 
 # ------------------------------------------------------------ background apps
 # The BACKGROUND page can only close processes listed here. Anything that is not
@@ -352,7 +353,12 @@ def find_guid(text):
 
 
 def find_plan(needle):
-    """GUID of the first scheme whose name contains needle, or None."""
+    """GUID of the first listed scheme whose name contains needle (any case), or None.
+
+    Only schemes currently in use are listed, so this cannot find a copy that was left
+    behind by RESTORE - remembered_plan() covers that case.
+    """
+    needle = needle.lower()
     out = (powercfg("-list").stdout or "").replace("\x00", "")
     for line in out.splitlines():
         if needle in line.lower():
@@ -360,6 +366,37 @@ def find_plan(needle):
             if guid:
                 return guid
     return None
+
+
+def remembered_plan():
+    """GUID of the High Performance copy an earlier click made, or None.
+
+    powercfg only lists a scheme while it is in use, so the copy a RESTORE left behind is
+    invisible to a name scan; its GUID is remembered instead.
+    """
+    if winreg is None:
+        return None
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APP_KEY) as k:
+            return winreg.QueryValueEx(k, "plan")[0] or None
+    except OSError:
+        return None
+
+
+def remember_plan(guid):
+    if winreg is None:
+        return
+    try:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, APP_KEY, 0,
+                                winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, "plan", 0, winreg.REG_SZ, guid)
+    except OSError:
+        pass            # the plan still works; the next click would just copy once more
+
+
+def is_high_performance(guid, name):
+    """True for the stock High Performance scheme or our own renamed copy of it."""
+    return bool(guid) and (guid.lower() == HIGH_PERF or "high performance" in (name or "").lower())
 
 
 def set_high_performance():
@@ -370,15 +407,22 @@ def set_high_performance():
     instead of adding another scheme every time.
     """
     guid, name = active_power_plan()
-    if guid and (guid.lower() == HIGH_PERF or "high performance" in name.lower()):
+    if is_high_performance(guid, name):
         return True                         # already applied - nothing to copy
     if powercfg("/setactive", HIGH_PERF).returncode == 0:
         return True
-    existing = find_plan("high performance")
-    if existing and powercfg("/setactive", existing).returncode == 0:
-        return True                         # the copy a previous click created
+    # the copy an earlier click created: its GUID is remembered, because the list above
+    # cannot show it once RESTORE switched away, and it is renamed because the stock name
+    # is localized and cannot be matched on a non-English Windows
+    for known in (remembered_plan(), find_plan(PLAN_NAME)):
+        if known and powercfg("/setactive", known).returncode == 0:
+            return True
     copy = find_guid(powercfg("-duplicatescheme", HIGH_PERF).stdout or "")
-    return bool(copy) and powercfg("/setactive", copy).returncode == 0
+    if not copy:
+        return False
+    powercfg("-changename", copy, PLAN_NAME)
+    remember_plan(copy)
+    return powercfg("/setactive", copy).returncode == 0
 
 
 def set_windows_game_mode(on):
@@ -430,6 +474,7 @@ def game_mode_state():
 
 # ---- profiles + benchmark helpers
 CONFIG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SpaceFlex")
+APP_KEY = r"Software\SpaceFlex"     # HKCU key for our own state: trial anchors, plan copy
 PROFILE_FILE = os.path.join(CONFIG_DIR, "profiles.json")
 TEMPLATES = {"Fortnite": "FortniteClient-Win64-Shipping.exe", "Roblox": "RobloxPlayerBeta.exe",
              "Valorant": "VALORANT-Win64-Shipping.exe", "Counter-Strike 2": "cs2.exe",
@@ -1104,7 +1149,6 @@ LICENSE_FILE = os.path.join(CONFIG_DIR, "license.json")
 DEV_FILE = os.path.join(CONFIG_DIR, "dev.json")
 GUMROAD_VERIFY = "https://api.gumroad.com/v2/licenses/verify"
 GUMROAD_SALES = "https://api.gumroad.com/v2/sales"
-TRIAL_KEY = r"Software\SpaceFlex"     # HKCU key holding the trial clock's anchors
 
 
 def _epoch(value):
@@ -1121,7 +1165,7 @@ def read_trial_anchor():
     if winreg is None:
         return None, None
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, TRIAL_KEY) as k:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APP_KEY) as k:
             return (int(winreg.QueryValueEx(k, "start")[0]),
                     int(winreg.QueryValueEx(k, "seen")[0]))
     except (OSError, ValueError):
@@ -1132,7 +1176,7 @@ def write_trial_anchor(start, seen):
     if winreg is None:
         return
     try:
-        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, TRIAL_KEY, 0,
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, APP_KEY, 0,
                                 winreg.KEY_SET_VALUE) as k:
             winreg.SetValueEx(k, "start", 0, winreg.REG_DWORD, int(start))
             winreg.SetValueEx(k, "seen", 0, winreg.REG_DWORD, int(seen))
@@ -2107,9 +2151,7 @@ class App(ctk.CTk):
             if not result or not hasattr(self, "sw_plan"):
                 return
             (guid, name), gm = result
-            # a duplicated High Performance scheme keeps its own GUID but the same name
-            high = bool(guid) and (guid.lower() == HIGH_PERF or "high performance" in name.lower())
-            self.sw_plan.set_state(high)
+            self.sw_plan.set_state(is_high_performance(guid, name))
             self.sw_gm.set_state(gm)
 
         self.background_scan("gamestate", work, done)
