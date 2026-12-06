@@ -654,6 +654,29 @@ def set_priority(name):
 
 GPU_BASIC = ("microsoft basic display", "microsoft remote display", "remote desktop",
              "standard vga", "virtual display", "citrix", "parsec")
+GPU_LABEL_MAX = 34                     # OVERVIEW clips the adapter label to this
+
+
+def _gpu_short(name):
+    """Compact adapter name for the fixed-width OVERVIEW row.
+
+    'NVIDIA GeForce RTX 4060 Laptop GPU' -> 'RTX 4060 Laptop', so two adapters can share
+    the row instead of only one fitting. Only words that add nothing once the model number
+    is there are dropped; a name it does not recognise comes back untouched.
+    """
+    s = name.strip()
+    for junk in ("(R)", "(TM)", "(r)", "(tm)"):
+        s = s.replace(junk, "")
+    s = " ".join(s.split())
+    for prefix in ("NVIDIA GeForce ", "NVIDIA ", "GeForce "):
+        if s.lower().startswith(prefix.lower()):
+            s = s[len(prefix):]
+            break
+    if s.lower().endswith(" gpu"):
+        s = s[:-4]
+    if s.lower().endswith(" graphics"):
+        s = s[:-9]
+    return s.strip() or name.strip()
 
 
 def _probe(cmd, seconds):
@@ -720,7 +743,7 @@ def gpu_names(timeout=1.5, budget=3.2):
 
 
 def gpu_name():
-    """Short OVERVIEW label: the most useful adapter, plus how many others there are."""
+    """OVERVIEW label: every real adapter when they fit, else the main one plus a count."""
     names = gpu_names()
     if not names:
         return "UNKNOWN"
@@ -729,15 +752,21 @@ def gpu_name():
         low = n.lower()
         return any(tag in low for tag in GPU_BASIC)
 
-    # stable sort: real adapters keep their reported order and basic/remote ones go last,
-    # so a hybrid laptop shows the discrete or integrated GPU rather than "Basic Display"
-    ordered = sorted(names, key=is_basic)
-    extra = len(ordered) - 1
+    # real adapters before basic/remote ones, and a named model ("... RX 7900 XTX",
+    # "... RTX 4060") before a generic "... Graphics", which is the integrated GPU; ties
+    # keep the order Windows reported, so nothing is reordered without a reason
+    ordered = sorted(names, key=lambda n: (is_basic(n), not any(c.isdigit() for c in n)))
+    real = [n for n in ordered if not is_basic(n)] or ordered[:1]
+    short = [_gpu_short(n) for n in real]
+    joined = " + ".join(short)
+    if len(joined) <= GPU_LABEL_MAX:
+        return joined                  # a hybrid laptop fits both adapters on the row
+    base = short[0]                    # too long: name the main one and count the rest
+    extra = len(real) - 1
     suffix = f" +{extra}" if extra else ""
-    base = ordered[0]
-    room = 34 - len(suffix)            # the label is clipped to 34 chars on the page
+    room = GPU_LABEL_MAX - len(suffix)
     if len(base) > room:
-        base = base[:room].rstrip(" ()")
+        base = base[:room].rstrip(" (")
     return base + suffix
 
 
@@ -1895,7 +1924,7 @@ class App(ctk.CTk):
             name = gpu_name()
         except Exception:
             name = "UNKNOWN"
-        self.safe_after(lambda: self.gpu_lbl.configure(text=name[:34]))
+        self.safe_after(lambda: self.gpu_lbl.configure(text=name[:GPU_LABEL_MAX]))
 
     def _gpu_watchdog(self):
         # belt and braces: if detection is somehow still running after 6s, stop waiting on it

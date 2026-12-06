@@ -50,15 +50,21 @@ These items were the focus of the rewrite. Each is now addressed in code, so the
   than during construction: a probe that answered before `mainloop()` was running had its
   `after(0, ...)` dropped, and the 6 s watchdog then painted UNKNOWN over a good answer.
 
+- **The OVERVIEW GPU label shows every real adapter when they fit.** `gpu_name` no longer
+  stops at one name: adapters are compacted (`_gpu_short`: "NVIDIA GeForce RTX 4060 Laptop
+  GPU" -> "RTX 4060 Laptop", "Intel(R) UHD Graphics" -> "Intel UHD") and joined with
+  " + " when the result fits `GPU_LABEL_MAX` (34), so a hybrid laptop reads
+  `RTX 4060 Laptop + Intel UHD` instead of `RTX 4060 Laptop +1`. Too long and it falls back
+  to the main adapter plus ` +N`, as before. A named model now outranks a generic
+  "... Graphics" entry, so `AMD Radeon RX 7900 XTX +1` wins over `AMD Radeon +1`, and
+  basic/remote adapters still sort last and are not counted when a real adapter exists.
+  Verified against fixed name sets (both fit, too long, single, basic-only, none) and on
+  this machine: the row shows `RTX 4060 Laptop + Intel UHD`, 189 px of the ~320 px the row
+  has for the value.
+
 ## Still-real findings
 
 ### Medium
-
-- **gpu_name returns only a single "most useful" adapter label on multi-adapter systems.**
-  `gpu_name` picks `ordered[0]` after sorting basic/remote adapters last, so a hybrid
-  laptop shows the discrete or integrated GPU rather than "Basic Display", but the OVERVIEW
-  label is still one adapter string, not a list of adapters. On a multi-adapter machine the
-  second adapter is invisible here.
 
 - **trim_ram's "freed" number is a post-sleep available-memory delta, not bytes actually trimmed.**
   `trim_ram` computes `freed = psutil.virtual_memory().available - before` after a
