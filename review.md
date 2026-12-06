@@ -76,28 +76,16 @@ These items were the focus of the rewrite. Each is now addressed in code, so the
   deliberately wild `psutil.virtual_memory()` value that must not change the result;
   restoring the system-delta behaviour makes two of its five tests fail.
 
-## Still-real findings
+## Open findings
 
-### Low
+None. Everything the earlier passes reported is either fixed in code (see above) or listed
+under **Accepted risks** with the reason it stays as it is. The two notes that used to sit
+here were re-read against the code and are not defects; they are recorded below so they are
+not reported or "fixed" again.
 
-- **reveal embeds the path inside the explorer argument instead of passing it as a separate argv entry.**
-  `reveal` now calls `subprocess.run(["explorer", f"/select,{path}"], shell=False)`, so a
-  scanned file name containing quotes or cmd metacharacters reaches explorer as data rather
-  than being parsed by cmd.exe. That removes the injection surface, but the path is still
-  concatenated into the second argument rather than handed to explorer as its own argv slot.
-  With `shell=False` this is low-risk in practice; it is a clarity/safety note, not a live
-  bug.
-
-- **recycle_size now returns None on query failure, but "cannot report" and "genuinely empty" are only distinguished at the page level.**
-  `recycle_size` returns `None` when `SHQueryRecycleBinW` returns a non-zero HRESULT or
-  raises, and `0` for a genuinely empty bin. The CLEANER page now shows `N/A` for the
-  unknown case and `0.0 B` for empty, so the two states no longer look identical. The
-  remaining note is that `None` and `0` still both originate from the same function returning
-  different sentinel values, which is fine but is the kind of thing that is easy to mishandle
-  at a call site.
-
-See **Accepted risks** below for the blank licensing/update constants and the DEV TOOLS
-clipboard use; both are deliberate and are not open findings.
+See **Accepted risks** below for the blank licensing/update constants, the DEV TOOLS
+clipboard use, explorer's `/select,` argument form and the `recycle_size` sentinel; all
+four are deliberate and are not open findings.
 
 ## Accepted risks (no change intended)
 
@@ -121,6 +109,24 @@ generation copies the generated key to the clipboard too. These are normal Tk cl
 operations, but the DEV TOOLS page is documented as "never ship a build with this page",
 so clipboard usage there is only relevant in dev mode. **Accepted:** dev-only page, no
 code change.
+
+### explorer's /select, path has to share the switch argument
+
+`reveal` runs `subprocess.run(["explorer", f"/select,{path}"], shell=False)`. Handing the
+path to explorer as its own argv entry is not a fix: explorer only honours
+`/select,<path>` as one token, and splitting it opens the containing folder instead of
+selecting the file. With `shell=False` the path reaches explorer as data and never as
+cmd.exe syntax, so the concatenation is the tool's required form rather than a shortcut
+around quoting. **Accepted:** no change; splitting the argument would break selecting a
+file.
+
+### recycle_size uses None for "cannot report" and 0 for "empty"
+
+Two sentinels from one function, and both call sites handle them on purpose: the CLEANER
+row prints `N/A` for `None` and `0.0 B` for `0`, and emptying a bin whose size cannot be
+read reports `RECYCLE BIN SIZE UNKNOWN - NOT COUNTED` rather than claiming bytes. A tuple
+or an exception would be a wider change with no behaviour gain. **Accepted:** no change;
+the two states stay distinct at the call sites, as they already are.
 
 ## Build check
 
