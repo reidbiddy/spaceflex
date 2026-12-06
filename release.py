@@ -76,11 +76,13 @@ def run(cmd, quiet=False):
 
 
 def build():
+    if not os.path.isfile(ICON):
+        sys.exit(f"Missing {ICON} - the exe icon and the in-app window icon both come "
+                 "from it, so refusing to build without it")
     cmd = [sys.executable, "-m", "PyInstaller", "--onefile", "--windowed",
            "--collect-all", "customtkinter", "--collect-all", "psutil",
-           "--noconfirm", "--name", "SpaceFlex"]
-    if os.path.isfile(ICON):
-        cmd += ["--icon", ICON, "--add-data", f"{ICON}{os.pathsep}."]
+           "--noconfirm", "--name", "SpaceFlex",
+           "--icon", ICON, "--add-data", f"{ICON}{os.pathsep}."]
     cmd.append(SRC)
     if run(cmd).returncode != 0 or not os.path.isfile(EXE):
         sys.exit("Build failed - nothing was published")
