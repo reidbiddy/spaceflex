@@ -1,7 +1,7 @@
 @echo off
 rem One-click release: bumps the version, rebuilds the exe and installer,
 rem commits, tags, and pushes. GitHub then publishes the release automatically,
-so every installed copy can update itself.
+rem so every installed copy can update itself.
 setlocal
 cd /d "%~dp0"
 
