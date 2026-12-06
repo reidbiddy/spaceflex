@@ -153,6 +153,10 @@ def list_startup():
     return items
 
 
+# A StartupApproved\Run value is a 12-byte REG_BINARY: byte 0 is the on/off state the
+# registry and Task Manager read (even = enabled, odd = disabled), the rest is padding.
+# This writes that state byte plus 11 zero bytes - an app-owned flag in a documented key,
+# not a copy of Windows' own timestamp bytes for a disabled item.
 def set_startup(hn, name, on):
     with winreg.CreateKeyEx(getattr(winreg, hn), APPROVED, 0, winreg.KEY_SET_VALUE) as k:
         winreg.SetValueEx(k, name, 0, winreg.REG_BINARY, (b"\x02" if on else b"\x03") + b"\x00" * 11)
@@ -429,37 +433,56 @@ def snapshot():
 
 
 def close_processes(names):
-    """Terminate matching processes and count only the ones confirmed gone.
+    """Terminate matching processes and count only the PIDs that are confirmed gone.
 
-    Same shape as _bg_close: signal, wait for the batch, kill survivors, then count
-    what has really exited - never just what terminate() failed to raise on.
+    Matches are pinned to the PIDs seen in one process_iter pass, and when we signal we
+    re-verify the image name on the resolved handle so a PID that has been reused by a
+    different app since the snapshot is left alone. After signalling, wait_procs is used,
+    survivors are killed, and the call returns the number of signalled PIDs that did not
+    survive the second wait - never the number of terminate() calls that did not raise.
     """
+    wanted = {n.lower() for n in names}
     sent = []
-    for p in psutil.process_iter(["name"]):
-        if (p.info["name"] or "").lower() in names:
-            try:
-                p.terminate()
-                sent.append(p)
-            except psutil.NoSuchProcess:
-                continue        # exited before we signalled it - not closed by us
-            except psutil.Error:
-                continue        # denied or protected - do not claim it
+    for p in psutil.process_iter(["pid", "name"]):
+        key = (p.info["name"] or "").lower()
+        if key not in wanted:
+            continue
+        try:
+            proc = psutil.Process(p.info["pid"])
+        except psutil.Error:
+            continue
+        # re-check the name on the resolved handle so we do not touch a PID that was
+        # reused by another app between the snapshot and the signal
+        try:
+            if (proc.name() or "").lower() not in wanted:
+                continue
+        except psutil.Error:
+            continue
+        try:
+            proc.terminate()
+        except psutil.AccessDenied:
+            pass                    # do not claim it - we could not signal it
+        except psutil.NoSuchProcess:
+            pass                    # it closed in the meantime
+        except psutil.Error:
+            pass
+        else:
+            sent.append(proc)
     if not sent:
         return 0
     try:
         _gone, alive = psutil.wait_procs(sent, timeout=2.5)
     except Exception:
-        return 0            # cannot verify, so claim nothing
-    if alive:
-        for p in alive:
-            try:
-                p.kill()
-            except psutil.Error:
-                pass
+        return 0                    # cannot verify -> claim nothing
+    for p in alive:
         try:
-            _gone, alive = psutil.wait_procs(alive, timeout=1.0)
-        except Exception:
-            pass            # keep the survivors we already know about
+            p.kill()
+        except psutil.Error:
+            pass
+    try:
+        _gone, alive = psutil.wait_procs(alive, timeout=1.0)
+    except Exception:
+        pass                        # keep whatever is still running; do not overstate
     return len(sent) - len(alive)
 
 
@@ -3181,5 +3204,16 @@ class App(ctk.CTk):
             self.refresh_startup()
 
 
+def clean_stale_update():
+    """Remove a <exe>.old the updater's retry loop gave up on before it could delete it."""
+    if not getattr(sys, "frozen", False):
+        return
+    try:
+        os.remove(sys.executable + ".old")
+    except OSError:
+        pass                # still locked by the running copy - the updater's loop gets it
+
+
 if __name__ == "__main__":
+    clean_stale_update()
     App().mainloop()
