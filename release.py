@@ -105,21 +105,31 @@ def default_branch():
     return name or None
 
 
-def commit_bump(version):
-    if not os.path.isdir(os.path.join(ROOT, ".git")):
-        return
+def require_default_branch():
+    """Fail before anything is written when the bump cannot land on the default branch.
+
+    main() calls this before the version bump and the build, so a refused release leaves
+    spaceflex.py untouched instead of bumped-but-unreleased.
+    """
     branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], quiet=True).stdout.strip()
     target = default_branch()
     if target and branch != target:
         # The tag is created on the default branch, so the bump has to land there too.
         sys.exit(f"On branch '{branch}' but this repo's default branch is '{target}'. "
                  f"Switch to {target} and run again - nothing was bumped or published.")
+    return target or branch
+
+
+def commit_bump(version):
+    if not os.path.isdir(os.path.join(ROOT, ".git")):
+        return
+    target = require_default_branch()
     run(["git", "add", SRC], quiet=True)
     done = run(["git", "commit", "-m", f"Release {version}"], quiet=True)
     if done.returncode == 0:
         # Push the branch explicitly: a bare `git push` follows this checkout's upstream,
         # which is not necessarily the branch the release tag will point at.
-        run(["git", "push", "origin", f"HEAD:{target or branch}"], quiet=True)
+        run(["git", "push", "origin", f"HEAD:{target}"], quiet=True)
 
 
 def publish(repo, version):
@@ -153,6 +163,11 @@ def main(argv):
     repo = get_repo(src)
     old = get_version(src)
     version = explicit or (old if dry else bump(old))
+
+    if not dry:
+        # Check the branch before the bump is written: failing during the commit would
+        # leave a bumped spaceflex.py behind while claiming nothing had changed.
+        require_default_branch()
 
     if version != old:
         with open(SRC, "w", encoding="utf-8", newline="") as f:
