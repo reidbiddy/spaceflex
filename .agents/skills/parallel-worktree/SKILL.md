@@ -22,9 +22,9 @@ git worktree list
 
 - If the two absolute paths are **different**, this is a linked worktree: it has its own
   checkout and branch. Continue.
-- If they are the **same**, this is the shared main checkout. Stop before editing. Ask the
-  user to switch this chat to Worktree mode. Use Local mode only when the user confirms
-  this is the only chat touching the repo.
+- If they are the **same**, this is the shared main checkout. Stop before editing and ask
+  the user to switch this chat to Worktree mode. The main checkout is integration-only;
+  do not do task edits there.
 - Never use the Downloads junction as a chat folder.
 
 ## Declare one task
@@ -41,6 +41,3 @@ worktree or the main checkout. If a change requires another checkout's file, sto
 Commit on this worktree's branch. Merge or review through Git; a merge conflict is the
 remaining boundary after file isolation. Worktrees prevent file overwrites, not two chats
 choosing the same task, so do not assume a worktree makes duplicate work safe.
-
-Freebuff's Mission/AUTO-RUN judge may load this skill, but it is a suggestion, not a
-deterministic hook.

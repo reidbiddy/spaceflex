@@ -45,17 +45,13 @@ may load it, but nothing forces the judge to.
 - One tab = one task. Give every tab a distinct goal and files. Worktrees prevent file
   overwrites; they do not prevent two tabs doing the same task, and they do not prevent a
   semantic merge conflict in the same function. Review before merging.
-- Every parallel chat must run in **Worktree** mode, not **Local**. Local is the single
-  shared checkout: two local chats overwrite each other. If the runtime selector is not
-  visible or the folder is not a Git root, fix that before starting the second chat.
-- Check before editing: `git rev-parse --path-format=absolute --git-dir` and
-  `git rev-parse --path-format=absolute --git-common-dir`. Equal paths mean the main
-  checkout; stop if another chat may be active.
-- Keep the main checkout clean for integration. Worktree chats commit on their branches;
-  merge or open a PR after review. Run releases from main only after those merges.
-- A single chat may use Local only when the user confirms no other chat is touching this
-  checkout. Run `git status --short` first; uncommitted files you did not make belong to
-  another workspace, so stop rather than edit around them.
+- Every task edit happens in **Worktree** mode. The main checkout is integration-only:
+  merges and releases, never a chat's task edit. Local mode is the shared checkout and is
+  not a parallel workspace.
+- Before editing, load and follow `.agents/skills/parallel-worktree/SKILL.md`. That skill
+  owns the checkout check and the one-task declaration; this section does not repeat them.
+- Worktree chats commit on their branches; merge or open a PR after review. Run releases
+  from main only after those merges.
 - Never overwrite or delete another worktree's files or the Downloads junction. Resolve
   merge conflicts in Git.
 
