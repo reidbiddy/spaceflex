@@ -12,8 +12,8 @@ copy: this chat edits the main checkout. The live contract is
 - Source of truth: `https://github.com/reidbiddy/spaceflex`, default branch `main`.
 - SpaceFlex work runs in **one Freebuff chat**. That chat coordinates the whole task and
   spawns specialist subagents inside itself; do not open a separate chat per task.
-- The checkout stays on `main` in the main checkout. Do not make ad-hoc copies or cloned
-  folders, and never use the Downloads junction as a chat folder.
+- The checkout stays on `main`; do not make ad-hoc copies or cloned folders, and never use
+  the Downloads junction as a chat folder.
 - Subagents share that checkout. Give each one a disjoint file scope, say what it must not
   touch, and leave commits and the final verification with the coordinator.
 - The roster is `.agents/team/ROSTER.md`; read it before dispatching. Each role file there
@@ -43,7 +43,8 @@ checkout.
 brief template; read it before spawning. The project skill
 `.agents/skills/spaceflex-team/SKILL.md` points there too. This chat spawns a fixed agent
 set, not repository agent definitions, so a role is a brief handed to
-`freebuff-projects-subagent`, not a `.ts` file.
+`freebuff-projects-subagent`, not a `.ts` file. The four bullets below are a load-bearing
+summary; ROSTER wins on detail.
 
 - Only the coordinator stages, commits, pushes or publishes; subagents report back.
 - One owner per file; read-only reviews may run in parallel, writers get disjoint files.
