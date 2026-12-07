@@ -1,6 +1,6 @@
-; SpaceFlex installer - compile with Inno Setup 6 (https://jrsoftware.org/isinfo.php)
+; SpaceFlex installer - optional, and NOT part of release.py's release path.
 ; Build the exe first (build.bat), then in Inno Setup: File > Open > this file > Build.
-; Bump AppVersion below to match APP_VERSION in spaceflex.py before each release.
+; Bump AppVersion below by hand if you build a Setup; release.py never touches this file.
 
 #define AppName "SpaceFlex"
 #define AppVersion "2.9.2"
