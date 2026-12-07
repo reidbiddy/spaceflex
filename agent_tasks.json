@@ -171,7 +171,8 @@
       "files": [
         "agent_coord.py",
         "test_agent_coord.py",
-        "agent_tasks.json"
+        "agent_tasks.json",
+        ".gitignore"
       ],
       "symbols": [],
       "verify": [

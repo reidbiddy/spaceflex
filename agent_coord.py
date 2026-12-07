@@ -6,16 +6,19 @@ inside the single-file app, a goal and the commands that verify the change.
 `.agent-claims.json` is the local ledger (ignored by git): which chat holds which
 workstream and when it last showed a heartbeat.
 
-A claim is granted only when it does not overlap a live claim. `spaceflex.py` is the one
-file two chats may share, and only when both claims name different functions; every other
-file is exclusive. `next` atomically claims one free workstream and prints the prompt for
-that chat, so two chats starting together cannot be pointed at the same work.
+A claim is granted only when it does not overlap a live claim and its files have no
+uncommitted edits from another chat. `spaceflex.py` is the one file two chats may share,
+and only when both claims name different functions; every other file is exclusive. `next`
+atomically claims one free workstream and prints the prompt for that chat, so two chats
+starting together cannot be pointed at the same work. A label that already holds a claim
+is refused unless it passes --resume; a different area can be registered with add.
 
 CLI (run from the repo root):
 
     python agent_coord.py status
-    python agent_coord.py next --agent chat-a
-    python agent_coord.py claim <workstream> --agent chat-a
+    python agent_coord.py next --agent chat-a [--resume] [--allow-dirty]
+    python agent_coord.py add <workstream> --title ... --goal ... --files a,b
+    python agent_coord.py claim <workstream> --agent chat-a [--allow-dirty]
     python agent_coord.py check <workstream> --agent chat-a
     python agent_coord.py heartbeat <workstream> --agent chat-a
     python agent_coord.py release <workstream> --agent chat-a [--done]
@@ -31,6 +34,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -268,6 +272,31 @@ def _effective(claim, board):
     return claim
 
 
+def _dirty_paths(repo_root):
+    """Repo-relative files with uncommitted edits or untracked content (empty outside git)."""
+    root = str(Path(repo_root))
+    try:
+        diff = subprocess.run(["git", "diff", "--name-only", "-z", "HEAD"],
+                              cwd=root, capture_output=True, timeout=10)
+        untracked = subprocess.run(
+            ["git", "ls-files", "--others", "--exclude-standard", "-z"],
+            cwd=root, capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if diff.returncode != 0 or untracked.returncode != 0:
+        return set()                 # not a git checkout: no ownership signal to apply
+    dirty = set()
+    for blob in (diff.stdout, untracked.stdout):
+        for raw in blob.decode("utf-8", "replace").split("\0"):
+            if raw:
+                dirty.add(Path(raw.replace("\\", "/")).as_posix().casefold())
+    return dirty
+
+
+def _dirty_overlap(task, dirty):
+    return sorted(name for name in task["files"] if name.casefold() in dirty)
+
+
 def conflict_reason(first, second):
     """Why these two claims cannot run together, or None when their scopes are disjoint."""
     if first["task"] == second["task"]:
@@ -303,7 +332,7 @@ def _candidate(task, agent, now):
     }
 
 
-def claim(task_id, agent, board_file=None, ledger_file=None, now=None):
+def claim(task_id, agent, board_file=None, ledger_file=None, now=None, allow_dirty=False):
     """Claim an open workstream for one chat. Returns (claim, task, all live claims)."""
     board = Path(board_file) if board_file else tasks_path()
     ledger = Path(ledger_file) if ledger_file else ledger_path()
@@ -339,6 +368,12 @@ def claim(task_id, agent, board_file=None, ledger_file=None, now=None):
         if existing:
             raise CoordError(f"'{task_id}' is claimed by {existing['agent']}; "
                              f"run status and take another workstream")
+        if not allow_dirty:
+            dirty = _dirty_overlap(task, _dirty_paths(board.parent))
+            if dirty:
+                raise CoordError(f"'{task_id}' has uncommitted changes in "
+                                 f"{', '.join(dirty)}; another chat may be working there. "
+                                 f"Use --allow-dirty only if those changes are yours")
         candidate = _candidate(task, agent, now)
         for other in claims:
             reason = conflict_reason(candidate, effective[other["claim"]])
@@ -406,7 +441,8 @@ def check(task_id, agent, board_file=None, ledger_file=None, now=None):
                          f"do not edit until you hold a claim")
     if found["files"] != task["files"] or found["symbols"] != task["symbols"]:
         raise CoordError(f"the board scope for '{task_id}' changed while claimed; "
-                         f"run claim {task_id} --agent {agent} to refresh it")
+                         f"run `python agent_coord.py claim {task_id} --agent {agent}` "
+                         f"to refresh it")
     mine = _effective(found, board_data)
     for other in claims:
         if other is found:
@@ -417,9 +453,12 @@ def check(task_id, agent, board_file=None, ledger_file=None, now=None):
     return found
 
 
-def next_assignment(agent, board_file=None, ledger_file=None, now=None):
-    """Claim one free workstream for this chat; resume its claim if it already has one.
+def next_assignment(agent, board_file=None, ledger_file=None, now=None,
+                    resume=False, allow_dirty=False):
+    """Claim one free workstream for a fresh chat label.
 
+    A label that already holds a claim is refused unless resume=True, so two chats given
+    the same label cannot be handed the same assignment by a repeated `next`.
     Returns (claim, task, all live claims, resumed).
     """
     agent = _agent_name(agent)
@@ -435,6 +474,11 @@ def next_assignment(agent, board_file=None, ledger_file=None, now=None):
         mine = [c for c in claims if c["agent"] == agent]
         if mine:
             found = mine[0]
+            if not resume:
+                raise CoordError(
+                    f"{agent} already holds '{found['task']}'; next is for a new chat. "
+                    f"Resume with `python agent_coord.py next --agent {agent} --resume`, "
+                    f"or release it first. Do not reuse one label for two chats")
             task = _find_task(board_data, found["task"])
             if task["status"] != "open":
                 raise CoordError(f"your claim on '{task['id']}' is {task['status']}; "
@@ -453,23 +497,68 @@ def next_assignment(agent, board_file=None, ledger_file=None, now=None):
             found["heartbeat"] = now
             _write_json(ledger, {"version": 1, "claims": claims})
             return found, task, claims, True
+        dirty = set() if allow_dirty else _dirty_paths(board.parent)
+        dirty_blocked = []
         for task in board_data["tasks"]:
             if task["status"] != "open":
                 continue
             if any(c["task"] == task["id"] for c in claims):
                 continue
+            if not allow_dirty:
+                overlap = _dirty_overlap(task, dirty)
+                if overlap:
+                    dirty_blocked.append(f"{task['id']} ({', '.join(overlap)})")
+                    continue
             candidate = _candidate(task, agent, now)
             if any(conflict_reason(candidate, other) for other in effective):
                 continue
             claims.append(candidate)
             _write_json(ledger, {"version": 1, "claims": claims})
             return candidate, task, claims, False
-        raise CoordError("no unclaimed workstream is available; every open task is claimed. "
-                         "Run status, release finished work, or add an area to "
-                         f"{board.name} — do not start a duplicate task")
+        message = ("no unclaimed workstream is available; every open task is claimed. "
+                   "Run status, release finished work, or register an area with `add` "
+                   "— do not start a duplicate task")
+        if dirty_blocked:
+            message += (" Uncommitted files block: " + "; ".join(dirty_blocked)
+                        + ". Use --allow-dirty only if those changes are yours")
+        raise CoordError(message)
 
 
 # ---- reporting
+
+def add_task(task_id, title, goal, files, symbols=(), verify=(), board_file=None):
+    """Register a workstream that is not on the board yet, atomically."""
+    board = Path(board_file) if board_file else tasks_path()
+    task_id = str(task_id or "").strip()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", task_id):
+        raise CoordError("a task id is lowercase letters, digits and hyphens, e.g. display-page")
+    title = str(title or "").strip()
+    goal = str(goal or "").strip()
+    if not title or not goal:
+        raise CoordError("a new workstream needs --title and --goal")
+    if isinstance(files, str):
+        files = [part for part in files.split(",") if part.strip()]
+    if not files:
+        raise CoordError("a new workstream needs at least one --files path")
+    if isinstance(symbols, str):
+        symbols = [part for part in symbols.split(",") if part.strip()]
+    task = {
+        "id": task_id,
+        "title": title,
+        "goal": goal,
+        "files": [_relpath(name) for name in files],
+        "symbols": _symbols(list(symbols)),
+        "verify": [str(cmd).strip() for cmd in verify if str(cmd).strip()],
+        "status": "open",
+    }
+    with _locked(board):
+        board_data = load_board(board)
+        if any(existing["id"] == task_id for existing in board_data["tasks"]):
+            raise CoordError(f"workstream '{task_id}' is already on the board")
+        board_data["tasks"].append(task)
+        _write_json(board, board_data)
+    return task
+
 
 def _scope_lines(task):
     lines = []
@@ -526,6 +615,10 @@ def prompt_for(claim, task, claims, now=None):
         "before editing and before committing.",
         f"  - If the change needs a file or function outside this scope, stop and run "
         f"`python agent_coord.py release {task['id']} --agent {claim['agent']}`; do not widen it.",
+        f"  - Long run: run `python agent_coord.py heartbeat {task['id']} --agent "
+        f"{claim['agent']}` at least hourly; claims expire after 90 minutes without one.",
+        "  - In spaceflex.py use targeted replacements only; never rewrite the whole file, "
+        "because another chat may hold different functions in it.",
         "  - Never stage, revert or commit files you did not change; another chat may be "
         "working in this checkout.",
         "  - Keep every existing test green; run `python -m py_compile spaceflex.py` first.",
@@ -553,6 +646,12 @@ def status(now=None):
         state = (f"{held['agent']} ({_age(now - held['heartbeat'])} ago)"
                  if held else "-")
         lines.append(f"{task['id'].ljust(width)}  {task['status'].ljust(7)}  {state}")
+    known = {task["id"] for task in board["tasks"]}
+    orphans = [c for c in claims if c["task"] not in known]
+    if orphans:
+        lines += ["", "Live claims for tasks no longer on the board:"]
+        for claim in orphans:
+            lines.append(f"  {claim['task']} — {claim['agent']} (claim {claim['claim']})")
     if stale:
         lines += ["", "Ignored stale claims:"]
         for claim in stale:
@@ -573,11 +672,28 @@ def _parser():
     sub.add_parser("status", help="show the board and who holds each workstream")
 
     p_next = sub.add_parser("next", help="claim one free workstream and print its prompt")
-    p_next.add_argument("--agent", required=True, help="this chat's label")
+    p_next.add_argument("--agent", required=True, help="this chat's unique label")
+    p_next.add_argument("--resume", action="store_true",
+                        help="reprint and renew this label's existing claim")
+    p_next.add_argument("--allow-dirty", action="store_true",
+                        help="adopt uncommitted files that are yours")
 
     p_claim = sub.add_parser("claim", help="claim or renew a workstream you choose")
     p_claim.add_argument("task")
     p_claim.add_argument("--agent", required=True)
+    p_claim.add_argument("--allow-dirty", action="store_true",
+                         help="adopt uncommitted files that are yours")
+
+    p_add = sub.add_parser("add", help="register a workstream the board does not have")
+    p_add.add_argument("task")
+    p_add.add_argument("--title", required=True)
+    p_add.add_argument("--goal", required=True)
+    p_add.add_argument("--files", required=True,
+                       help="comma-separated repo-relative paths")
+    p_add.add_argument("--symbols", default="",
+                       help="comma-separated spaceflex.py functions this task owns")
+    p_add.add_argument("--verify", action="append", default=[],
+                       help="verification command; repeat for more")
 
     p_check = sub.add_parser("check", help="verify your claim before editing or committing")
     p_check.add_argument("task")
@@ -600,13 +716,20 @@ def main(argv=None):
         if args.command == "status":
             print(status())
         elif args.command == "next":
-            found, task, claims, resumed = next_assignment(args.agent)
+            found, task, claims, resumed = next_assignment(
+                args.agent, resume=args.resume, allow_dirty=args.allow_dirty)
             if resumed:
-                print(f"agent_coord: resuming your existing claim\n", file=sys.stderr)
+                print("agent_coord: resuming this label's existing claim", file=sys.stderr)
             print(prompt_for(found, task, claims))
         elif args.command == "claim":
-            found, task, _claims = claim(args.task, args.agent)
+            found, task, _claims = claim(args.task, args.agent,
+                                         allow_dirty=args.allow_dirty)
             print(f"claimed '{task['id']}' for {args.agent} (claim {found['claim']})")
+        elif args.command == "add":
+            task = add_task(args.task, args.title, args.goal, args.files,
+                            args.symbols, args.verify)
+            print(f"added workstream '{task['id']}'; claim it with: "
+                  f"python agent_coord.py claim {task['id']} --agent <chat>")
         elif args.command == "check":
             found = check(args.task, args.agent)
             print(f"ok: {args.agent} holds '{args.task}' (claim {found['claim']})")

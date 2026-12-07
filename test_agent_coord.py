@@ -230,6 +230,8 @@ class NextTest(CoordCase):
         self.assertIn("release.py", prompt)
         self.assertIn("python agent_coord.py check a --agent chat-1", prompt)
         self.assertIn("python agent_coord.py release a --agent chat-1 --done", prompt)
+        self.assertIn("python agent_coord.py heartbeat a --agent chat-1", prompt)
+        self.assertIn("never rewrite the whole file", prompt)
         self.assertIn("do not widen it", prompt)
         self.assertEqual(len(self.stored_claims()), 1)
 
@@ -242,6 +244,18 @@ class NextTest(CoordCase):
         self.assertFalse(resumed)
         self.assertEqual(len(claims), 2)
 
+    def test_next_refuses_a_reused_label_and_resume_prints_the_same_task(self):
+        self.write_board(make_task("a", ["release.py"]),
+                         make_task("b", ["test_release.py"]))
+        ac.next_assignment("chat-1", now=1000)
+        with self.assertRaisesRegex(ac.CoordError, "already holds"):
+            ac.next_assignment("chat-1", now=1001)
+        found, task, claims, resumed = ac.next_assignment("chat-1", now=1100, resume=True)
+        self.assertTrue(resumed)
+        self.assertEqual(task["id"], "a")
+        self.assertEqual(found["heartbeat"], 1100)
+        self.assertEqual(len(claims), 1)
+
     def test_next_refuses_when_the_agents_claim_was_retired(self):
         self.write_board(make_task("a", ["release.py"]))
         ac.next_assignment("chat-1", now=1000)
@@ -249,13 +263,13 @@ class NextTest(CoordCase):
         board["tasks"][0]["status"] = "done"
         self.board.write_text(json.dumps(board), encoding="utf-8")
         with self.assertRaisesRegex(ac.CoordError, "is done"):
-            ac.next_assignment("chat-1", now=1001)
+            ac.next_assignment("chat-1", now=1001, resume=True)
 
     def test_next_resumes_the_agents_existing_claim(self):
         self.write_board(make_task("a", ["release.py"]),
                          make_task("b", ["test_release.py"]))
         ac.next_assignment("chat-1", now=1000)
-        found, task, claims, resumed = ac.next_assignment("chat-1", now=1100)
+        found, task, claims, resumed = ac.next_assignment("chat-1", now=1100, resume=True)
         self.assertTrue(resumed)
         self.assertEqual(task["id"], "a")
         self.assertEqual(found["heartbeat"], 1100)
@@ -289,6 +303,95 @@ class NextTest(CoordCase):
         self.assertIn("redact", prompt)
 
 
+class DirtyWorktreeTest(CoordCase):
+    def test_claim_refuses_a_dirty_task_and_adopts_it_with_allow_dirty(self):
+        self.write_board(make_task("a", ["release.py"]))
+        with mock.patch.object(ac, "_dirty_paths", return_value={"release.py"}):
+            with self.assertRaisesRegex(ac.CoordError, "uncommitted changes"):
+                ac.claim("a", "chat-1", now=1000)
+            found, _, _ = ac.claim("a", "chat-1", now=1001, allow_dirty=True)
+        self.assertEqual(found["task"], "a")
+
+    def test_next_skips_a_dirty_task_and_reports_when_all_are_dirty(self):
+        self.write_board(make_task("a", ["release.py"]),
+                         make_task("b", ["test_release.py"]))
+        with mock.patch.object(ac, "_dirty_paths", return_value={"release.py"}):
+            _, task, _, _ = ac.next_assignment("chat-1", now=1000)
+        self.assertEqual(task["id"], "b")
+        self.write_board(make_task("a", ["release.py"]))
+        with mock.patch.object(ac, "_dirty_paths", return_value={"release.py"}):
+            with self.assertRaisesRegex(ac.CoordError, "Uncommitted files block"):
+                ac.next_assignment("chat-2", now=1000)
+            _, task, _, _ = ac.next_assignment("chat-2", now=1001, allow_dirty=True)
+        self.assertEqual(task["id"], "a")
+
+
+class DirtyGitTest(unittest.TestCase):
+    def test_modified_and_untracked_files_are_reported(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=folder,
+                                      capture_output=True, text=True)
+
+            try:
+                created = git("init")
+            except OSError:
+                self.skipTest("git is unavailable")
+            if created.returncode != 0:
+                self.skipTest("git init failed")
+            git("config", "user.email", "coord@example.test")
+            git("config", "user.name", "Coord Test")
+            (root / "tracked.py").write_text("one\n", encoding="utf-8")
+            git("add", "tracked.py")
+            git("commit", "-m", "init")
+            (root / "tracked.py").write_text("two\n", encoding="utf-8")
+            (root / "new.py").write_text("new\n", encoding="utf-8")
+            dirty = ac._dirty_paths(root)
+            self.assertIn("tracked.py", dirty)
+            self.assertIn("new.py", dirty)
+
+
+class StatusTest(CoordCase):
+    def test_status_shows_a_live_claim_whose_task_left_the_board(self):
+        self.write_board(make_task("a", ["release.py"]))
+        ac.claim("a", "chat-1", now=1000)
+        self.write_board()
+        text = ac.status(now=1001)
+        self.assertIn("no longer on the board", text)
+        self.assertIn("chat-1", text)
+
+
+class AddTaskTest(CoordCase):
+    def test_add_registers_a_new_workstream_and_it_can_be_claimed(self):
+        self.write_board(make_task("a", ["release.py"]))
+        task = ac.add_task("display-page", "Display page", "Polish the display page.",
+                           ["spaceflex.py", "test_sidebar.py"], ["pg_display"],
+                           ["python test_sidebar.py"], board_file=self.board)
+        self.assertEqual(task["id"], "display-page")
+        board = ac.load_board(self.board)
+        self.assertEqual(board["tasks"][-1]["files"], ["spaceflex.py", "test_sidebar.py"])
+        found, _, claims = ac.claim("display-page", "chat-1", now=1000)
+        self.assertEqual(found["task"], "display-page")
+        self.assertEqual(len(claims), 1)
+
+    def test_add_refuses_a_duplicate_and_a_bad_id(self):
+        self.write_board(make_task("a", ["release.py"]))
+        with self.assertRaisesRegex(ac.CoordError, "already on the board"):
+            ac.add_task("a", "Again", "Again.", ["release.py"], board_file=self.board)
+        for bad in ("Display Page", "", "-bad", "bad_"):
+            with self.assertRaisesRegex(ac.CoordError, "lowercase letters"):
+                ac.add_task(bad, "Title", "Goal.", ["release.py"], board_file=self.board)
+
+    def test_add_requires_title_goal_and_files(self):
+        self.write_board(make_task("a", ["release.py"]))
+        with self.assertRaisesRegex(ac.CoordError, "--title and --goal"):
+            ac.add_task("b", "", "Goal.", ["release.py"], board_file=self.board)
+        with self.assertRaisesRegex(ac.CoordError, "at least one --files"):
+            ac.add_task("b", "Title", "Goal.", [], board_file=self.board)
+
+
 class CliTest(CoordCase):
     def run_cli(self, *args):
         env = os.environ.copy()
@@ -319,6 +422,17 @@ class CliTest(CoordCase):
         empty = self.run_cli("next", "--agent", "chat-other")
         self.assertEqual(empty.returncode, 2)
         self.assertIn("no unclaimed workstream", empty.stderr)
+
+    def test_add_registers_a_workstream_from_the_cli(self):
+        self.write_board(make_task("a", ["release.py"]))
+        added = self.run_cli("add", "display-page", "--title", "Display page",
+                             "--goal", "Polish the display page.",
+                             "--files", "spaceflex.py,test_sidebar.py",
+                             "--symbols", "pg_display",
+                             "--verify", "python test_sidebar.py")
+        self.assertEqual(added.returncode, 0, added.stderr)
+        self.assertIn("display-page", added.stdout)
+        self.assertEqual(ac.load_board(self.board)["tasks"][-1]["id"], "display-page")
 
     def test_conflicting_claim_exits_nonzero_with_a_reason(self):
         self.write_board(make_task("a", ["release.py"]),

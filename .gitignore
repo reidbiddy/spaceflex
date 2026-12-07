@@ -10,8 +10,9 @@ __pycache__/
 .env
 *.log
 
-# agent claim ledger (local to this checkout)
+# agent claim ledger and board lock (local to this checkout)
 .agent-claims.json*
+agent_tasks.json.lock
 
 # Freebuff scratch
 .freebuff/

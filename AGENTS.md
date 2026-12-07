@@ -36,19 +36,27 @@ board and `.agent-claims.json` is the local ledger (ignored by git).
 
 - Start new work with `python agent_coord.py next --agent <chat-label>`. It atomically
   claims one open workstream that does not overlap any live claim, and prints the exact
-  prompt to follow. An auto-prompt generator must call this per chat and paste only the
-  returned prompt; never send the same generic prompt to two chats. Use a label unique to
-  the chat (its chat id): `next` resumes a label's existing claim, so two chats sharing a
-  label would receive the same assignment.
+  prompt to follow. An auto-prompt generator must call this per chat with a fresh label
+  (its chat id) and paste only the returned prompt; never send one generic prompt to two
+  chats. `next` refuses a label that already holds work unless you add `--resume` for the
+  same chat, so a reused label cannot hand two chats the same assignment.
+- If the request does not fit an area on the board, register it first with
+  `python agent_coord.py add <id> --title ... --goal ... --files a,b [--symbols ...]
+  [--verify ...]`, then claim it. Do not squeeze a different area's files into a task.
+- A workstream whose files already have uncommitted changes is refused (or skipped by
+  `next`): those edits may belong to another chat. `--allow-dirty` adopts them only when
+  the chat knows they are its own.
 - To resume work you already hold, run `python agent_coord.py claim <workstream> --agent
   <chat-label>`. Before editing and before committing, run `python agent_coord.py check
   <workstream> --agent <chat-label>`; a missing claim means stop, not force.
-- Long runs need `python agent_coord.py heartbeat <workstream> --agent <chat-label>`.
-  Claims expire after 90 minutes without one, so a dead chat cannot block a workstream.
+- Long runs need `python agent_coord.py heartbeat <workstream> --agent <chat-label>`
+  at least hourly; claims expire after 90 minutes without one, so a dead chat cannot
+  block a workstream.
 - Edit only the files and functions listed in your claim. `spaceflex.py` is the one file
   two chats may share, and only when both claims name different functions; every other
-  file is exclusive. If a change needs something outside the scope, stop and release
-  instead of widening it.
+  file is exclusive. In `spaceflex.py` use targeted replacements only, never a whole-file
+  rewrite, because another chat may hold different functions in it. If a change needs
+  something outside the scope, stop and release instead of widening it.
 - Before claiming, run `git status --short`: files already modified without a claim are
   another chat's live work. Pick a different workstream rather than editing around them.
 - Finish with `python agent_coord.py release <workstream> --agent <chat-label> --done`.
