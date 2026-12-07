@@ -133,6 +133,7 @@ class TickScanTest(unittest.TestCase):
             ("cpu", "_tick_cpu_work", "_tick_cpu_done", {}),
             ("top", "top_consumers", "_show_top", {"skip_if_busy": True}),
         ])
+        self.assertEqual(self.app.after_calls, [sf.TICK_MS])
 
     def test_cpu_kind_never_skips_even_against_itself(self):
         self.app._scan_busy["cpu"] = True
@@ -184,10 +185,6 @@ class TickScanTest(unittest.TestCase):
         self.assertEqual(self.app._last_cpu, 41.0)
         self.app._tick_cpu_done(None)                 # worker raised: keep the last good value
         self.assertEqual(self.app._last_cpu, 41.0)
-
-    def test_the_tick_rearms_itself_once_per_tick(self):
-        self.app.tick()
-        self.assertEqual(self.app.after_calls, [sf.TICK_MS])
 
 
 if __name__ == "__main__":
