@@ -30,6 +30,10 @@ no measurable idle cost, and no performance claim without a measurement.
 - Widget creation inside `render_*` being repeated on each refresh.
 - A "quick" `subprocess` call added to a Tk callback.
 
+## Backlog
+
+First-pass measurements and fixes live in `BACKLOG.md` (Performance section).
+
 ## Report
 
 1. Measurement: before/after, method, run count, process count.

@@ -35,7 +35,9 @@ a substituted update cannot install silently.
 1. **Hand-edit `license.json`.** A record with a non-empty `key` and `valid: true` is
    licensed at launch. `check_license()` rechecks only when `validated_at` is older than
    `recheck_days`, so a forged future `validated_at` (for example `9999999999`) disables the
-   recheck permanently. Cost to attacker: seconds. This is the real hole.
+   recheck permanently. A non-numeric `validated_at` is worse: `check_license()` raises
+   inside the Tk callback and never starts the recheck. Cost to attacker: seconds. This is
+   the real hole.
 2. **Share one key across installs.** `verify_license()` sends
    `increment_uses_count: "false"`, and the stored record is bound to no machine and no seat.
    Copying `license.json`, or pasting the same key on ten PCs, leaves every install licensed.
@@ -49,21 +51,15 @@ a substituted update cannot install silently.
 6. **Local secrets.** No Gumroad token or signing key may ship in the repo or the exe. The
    token in `dev.json` is user-entered at runtime and only reachable with dev tools on.
 
-## Fix directions, with what each does not fix
+## Fix directions outside the backlog
 
-- **Tamper-evident license record.** Sign the stored key + validation time + a machine
-  value, verify on load. Stops the hand edit; the embedded key is still extractable, so it
-  does not stop a determined patcher.
-- **Shorter offline grace.** Policy, not security: it hurts paying users on a plane. A
-  server-side receipt would need a backend the app deliberately does not have; do not invent
-  one without the owner.
+- **Shorter offline grace.** Policy, not security: it hurts paying users. A server-side
+  receipt would need a backend the app deliberately does not have; do not invent one without
+  the owner.
 - **Compiled build (Nuitka or equivalent).** Raises extraction cost a lot; changes the build
   pipeline and needs measured build time, size, startup and AV results before proposing.
-- **Authenticode signing.** Protects downloads and SmartScreen, and makes "verify the exe you
-  downloaded" possible. The owner has to buy the certificate; say so rather than coding
-  around it.
-- **Signature check before `apply_update()`.** Worth it only once builds are signed; a
-  self-published hash in the same release is not a trust boundary.
+
+The backlog below owns the actionable fixes, each with what it does not fix.
 
 ## Rules
 
@@ -76,18 +72,10 @@ a substituted update cannot install silently.
 - Tests fake the registry, the network and the clock; never touch a real license or HKCU
   value.
 
-## Backlog (first pass, 2026-12-07)
+## Backlog
 
-1. **P1 - tamper-evident license record.** Sign key, email, valid, validated_at and a
-   machine value in `save_license()`, verify in `load_license()`, and reject a missing or bad
-   signature plus a `validated_at` in the future. Closes the seconds-long edit and the
-   permanently disabled recheck. Does not stop bytecode patching, key sharing, trial reset or
-   update substitution.
-2. **P2 - seat binding.** Decide with the owner between a Gumroad uses limit and machine
-   binding; both trade support and privacy, and neither is a code-only call.
-3. **P3 - signed builds.** Authenticode, then verify the downloaded exe before
-   `apply_update()`. Needs a certificate the owner buys; a hash published in the same release
-   is not a trust boundary.
+First-pass findings and the ordered fixes live in `BACKLOG.md` (Security section). The role
+file stays stable; the backlog is where work is tracked.
 
 ## Report
 

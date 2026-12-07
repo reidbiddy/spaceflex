@@ -29,6 +29,11 @@ report of what was not run.
 - The boundary: empty input, missing key, unreadable registry, offline, denied delete.
 - The regression the change could cause in an existing module, by running that module.
 
+## Backlog
+
+First-pass coverage gaps and the highest-value missing test live in `BACKLOG.md` (QA
+section).
+
 ## Report
 
 1. Repro, or "could not reproduce" with what was tried.

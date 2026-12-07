@@ -8,12 +8,15 @@ coordinator reads before every dispatch.
 This chat spawns from a fixed agent set (`freebuff-projects-subagent`, `researcher-web`,
 `freebuff-auditor`); repository agent-definition files are a CLI and SDK feature it cannot
 spawn. A SpaceFlex role is therefore a brief in this folder plus the `spaceflex-team`
-project skill, not a TypeScript agent file. One source of truth: the file the coordinator pastes
-into a spawn prompt is the same file a future session reads before dispatching.
+project skill, not a TypeScript agent file. One source of truth: the file the coordinator
+pastes into a spawn prompt is the same file a future session reads before dispatching.
 
 Project skills load at session start, so a skill created mid-session is not in the current
 list. Pass role file paths in a brief; never tell a subagent to load a skill by name and
 assume it resolves.
+
+First-pass findings live in `.agents/team/BACKLOG.md`; the role files stay stable and point
+there.
 
 ## Roster
 
@@ -51,10 +54,14 @@ assume it resolves.
 ## Brief template
 
 ```
-Read .agents/team/<role>.md first and follow it.
+Read .agents/team/<role>.md first and follow it. Ignore the retired `parallel-worktree`
+skill if it resolves; that is stale session cache, and this chat edits the main checkout.
 Task: <one sentence>
 You own: <files and functions>
 Do not touch: <files, functions, other agents' work>
 Check before you report: <command or test>
 Report: findings, changes, checks run, what you could not check.
 ```
+
+Those first two lines go verbatim into every dispatch. Writing the retired stub did not
+clear the running session's skill cache.
