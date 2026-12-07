@@ -146,8 +146,9 @@ These items were the focus of the rewrite. Each is now addressed in code, so the
   that same spelling, and that a write or delete Windows accepts but does not apply is
   reported as failure by the read-back, as is a denied write or delete. Turning it on for
   a path with no stored choice writes the absolute path, and turning it off when nothing
-  is stored reports success without deleting anything. A path Windows cannot key is refused
-  before the key is opened, and a missing `winreg` module reports failure.
+  is stored reports success without deleting anything. A first-ever write creates the key
+  and stores the value once. A path Windows cannot key is refused before the key is opened,
+  and a missing `winreg` module reports failure.
 
 ## Open findings
 

@@ -8,19 +8,10 @@ import os
 import shutil
 import tempfile
 import unittest
+from contextlib import nullcontext
 from unittest import mock
 
 import spaceflex as sf
-
-
-class _Key:
-    """What OpenKey/CreateKeyEx hand back: only the context manager is used."""
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_exc):
-        return False
 
 
 class FakeWinreg:
@@ -30,9 +21,10 @@ class FakeWinreg:
     REG_SZ = 1
     KEY_SET_VALUE = 0x0002
 
-    def __init__(self, values=None, ignore_set=False, ignore_delete=False,
+    def __init__(self, values=None, key_exists=True, ignore_set=False, ignore_delete=False,
                  deny_set=False, deny_delete=False):
         self.values = dict(values or {})
+        self.key_exists = key_exists
         self.created = []
         self.set_calls = []
         self.deletes = []
@@ -43,10 +35,13 @@ class FakeWinreg:
 
     def CreateKeyEx(self, root, path, reserved=0, access=0):
         self.created.append((root, path, access))
-        return _Key()
+        self.key_exists = True
+        return nullcontext()
 
     def OpenKey(self, root, path):
-        return _Key()
+        if not self.key_exists:
+            raise FileNotFoundError(2, "The system cannot find the file specified")
+        return nullcontext()
 
     def EnumValue(self, _key, index):
         names = list(self.values)
@@ -66,8 +61,10 @@ class FakeWinreg:
         self.deletes.append(name)
         if self.deny_delete:
             raise PermissionError(13, "Access is denied")
+        if name not in self.values:
+            raise FileNotFoundError(2, "The system cannot find the file specified")
         if not self.ignore_delete:
-            self.values.pop(name, None)
+            self.values.pop(name)
 
 
 class GpuPrefSetTest(unittest.TestCase):
@@ -105,6 +102,14 @@ class GpuPrefSetTest(unittest.TestCase):
                          [(fake.HKEY_CURRENT_USER, sf.GPUPREF_KEY, fake.KEY_SET_VALUE)])
         self.assertTrue(sf.gpu_pref_is_high(self.exe),
                         "the read-back must agree with the value just written")
+
+    def test_the_first_ever_write_creates_the_key_and_stores_the_value(self):
+        fake = self.fake_registry(key_exists=False)
+        self.assertTrue(sf.gpu_pref_set(self.exe, True))
+        self.assertEqual(fake.created,
+                         [(fake.HKEY_CURRENT_USER, sf.GPUPREF_KEY, fake.KEY_SET_VALUE)])
+        self.assertEqual(fake.set_calls, [(self.target, "GpuPreference=2;", fake.REG_SZ)])
+        self.assertEqual(fake.values, {self.target: "GpuPreference=2;"})
 
     def test_on_with_no_stored_choice_writes_the_absolute_path(self):
         fake = self.fake_registry()
