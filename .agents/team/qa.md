@@ -14,6 +14,9 @@ report of what was not run.
   and has no runner.
 - Build changes: `py -3 release.py --dry-run`, then check the exe with `pefile` (7 `RT_ICON`
   entries) and `PyInstaller.archive.readers.CArchiveReader` (`spaceflex.ico` in the toc).
+- Licence-gate test build: use `tools/licence_gate_test.py` for a temp fake-product exe
+  without editing the tracked source. The blocked/allowed commands, PASS/FAIL checklist
+  and cleanup are in `security.md`.
 - Never exercise `boost()`, `activate()`, CLOSE SELECTED or a real RESTORE in tests; they
   change the user's power plan, registry and processes. Fake them.
 - A GUI smoke test needs a real `mainloop()`. Driving with `update()` in a loop drops worker

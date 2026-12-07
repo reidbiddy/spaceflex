@@ -20,7 +20,7 @@ copy: this chat edits the main checkout. The live contract is
   is the brief for one `freebuff-projects-subagent`.
 - A rare second chat needs **Worktree** mode, because Local mode is this chat's shared
   checkout. One chat = one checkout is the normal shape now.
-- Version lives in `APP_VERSION` in `spaceflex.py`. Current release: 2.9.5.
+- Version lives in `APP_VERSION` in `spaceflex.py`; the latest published tag is on GitHub.
 
 ## `C:\Users\retro\Downloads\spaceflex` is a junction, not a copy
 
@@ -100,6 +100,9 @@ python release.py 3.0.0         # explicit version
 ## Verifying changes
 
 - `python -m py_compile spaceflex.py` always.
+- Fake-product licence-gate build: use `tools/licence_gate_test.py`; the blocked/allowed
+  commands and PASS/FAIL checklist are in `.agents/team/security.md`. Never hand-edit
+  `LICENSE_CONFIG` for a test.
 - Run the tests before a commit: `for f in test_*.py; do python "$f"; done` — each module is
   a standalone `unittest` runner, and all of them must pass. They fake the registry, the
   power plan, the process table and the network, so they are safe on a working machine.

@@ -76,6 +76,52 @@ design, and a substituted update cannot install silently.
 
 The backlog below owns the actionable fixes, each with what it does not fix.
 
+## Licence-gate test build
+
+Never hand-edit `LICENSE_CONFIG` for a test. `tools/licence_gate_test.py` copies
+`spaceflex.py` into `%TEMP%\spaceflex_gate_build`, replaces whatever `product_id` is in
+that copy with `test-product`, builds `SpaceFlexGateTest.exe` there, and leaves the
+checkout untouched, so it still works after a selling build fills in the real id. The copy
+also points `APP_KEY` at `HKCU\Software\SpaceFlexGateTest` and renames the single-instance
+mutex, so it can run beside the real app without touching real trial anchors.
+
+- Blocked path (default): `py -3 tools/licence_gate_test.py --run`. It builds with
+  `dev_tools=False` and launches with `--dev` plus an isolated `APPDATA`. DEV TOOLS must be
+  absent and a `TEST-` key must not license.
+- Allowed path: `py -3 tools/licence_gate_test.py --dev-tools --run`. The temp copy has
+  `dev_tools=True`, so a `TEST-` key licenses without contacting Gumroad. This is the only
+  supported way to exercise the positive path without a real purchase.
+- `py -3 tools/licence_gate_test.py --clean` removes the temp build, its app data and the
+  test HKCU key. Close the test window first.
+- The real `product_id`, `product_permalink`, `store_url`, `trial_days`, `recheck_days`,
+  seats and version are untouched. Never commit the temp build; never ship
+  `dev_tools=True`.
+
+### Manual PASS/FAIL check
+
+Blocked path:
+
+1. Run `py -3 tools/licence_gate_test.py --run`.
+2. The left rail must have no `DEV TOOLS` page, and the LICENSE badge must be `TRIAL`.
+3. On LICENSE, paste a `TEST-` key into `paste your license key` and click `ACTIVATE`.
+4. PASS: the status line shows the rejection (`KEY NOT RECOGNISED - CHECK IT AND TRY
+   AGAIN`, or the offline `COULD NOT REACH THE LICENSE SERVER - CHECK YOUR CONNECTION`),
+   the badge stays `TRIAL`, and `DEV TOOLS` never appears. FAIL: `ACTIVATED`, `LICENSED`,
+   or a `DEV TOOLS` row.
+5. Close the window, run `--clean`, and confirm the temp build and
+   `HKCU\Software\SpaceFlexGateTest` are gone.
+
+Allowed path:
+
+1. Run `py -3 tools/licence_gate_test.py --dev-tools --run`.
+2. PASS: `DEV TOOLS` is in the left rail.
+3. On LICENSE, paste a `TEST-` key and click `ACTIVATE`. PASS: status `ACTIVATED`, badge
+   `LICENSED`, and the DEV TOOLS page is available.
+4. Close, run `--clean`, and confirm the temp build and test HKCU key are gone.
+
+The helper builds and launches; it does not click the UI. The PASS/FAIL checks above are
+manual.
+
 ## Rules
 
 - Never change `LICENSE_CONFIG` values or fill in product ids; that is the owner's decision.
