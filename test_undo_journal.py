@@ -30,12 +30,30 @@ class InlineThread:
         self.target(*self.args, **self.kwargs)
 
 
+class NoSleepTime:
+    """The real time module minus sleep(), so tests never wait but time.strftime still works."""
+
+    def __init__(self, real):
+        self._real = real
+
+    def sleep(self, _seconds):
+        pass
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
 class FakeLabel:
+    """Keeps the text each configure() sets, so intermediate states stay observable."""
+
     def __init__(self):
         self.text = ""
+        self.history = []
 
     def configure(self, **kw):
-        self.text = kw.get("text", self.text)
+        if "text" in kw:
+            self.text = kw["text"]
+            self.history.append(self.text)
 
 
 class FakeApp(sf.App):
@@ -61,6 +79,11 @@ class FakeApp(sf.App):
         self.badges = []
         self.bench = []
 
+    def __getattr__(self, name):
+        # without CTk.__init__ a missing attribute would be looked up through tkinter and
+        # recurse; fail with the attribute's own name instead
+        raise AttributeError(name)
+
     def safe_after(self, func):
         func()
         return True
@@ -69,9 +92,8 @@ class FakeApp(sf.App):
         self.notes.append(text)
 
     def undo_badge(self, entry, text="UNDO INCOMPLETE - CLICK TO RETRY"):
-        # mirrors App.undo_badge: the offer label is what a click reads, so keep it in step
-        self.undo_entry = entry
-        self.undo_lbl.configure(text=text if entry else "", text_color=sf.ACCENT)
+        # the real method keeps undo_entry and the label in step, which a click reads
+        sf.App.undo_badge(self, entry, text)
         self.badges.append(entry)
 
     def show_bench(self, before, after):
@@ -85,12 +107,13 @@ class FakeApp(sf.App):
 
 
 class JournalBase(unittest.TestCase):
+    """Fakes the machine, and points every config file this code writes at a temp dir."""
+
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="sf_journal_")
-        self._journal_file = sf.JOURNAL_FILE
-        sf.JOURNAL_FILE = os.path.join(self.dir, "journal.json")
         self.app = FakeApp()
         self.changes = []
+        self.ids = iter(range(1000, 100_000))       # deterministic, never colliding
 
         def fake_plan():
             self.changes.append("plan")
@@ -102,6 +125,12 @@ class JournalBase(unittest.TestCase):
 
         patches = [
             mock.patch.object(sf, "threading", SimpleNamespace(Thread=InlineThread)),
+            mock.patch.object(sf, "time", NoSleepTime(time)),
+            mock.patch.object(sf, "random",
+                              SimpleNamespace(randint=lambda a, b: next(self.ids))),
+            mock.patch.object(sf, "CONFIG_DIR", self.dir),
+            mock.patch.object(sf, "JOURNAL_FILE", os.path.join(self.dir, "journal.json")),
+            mock.patch.object(sf, "PROFILE_FILE", os.path.join(self.dir, "profiles.json")),
             mock.patch.object(sf, "snapshot",
                               lambda: {"free": 1, "cpu": 0.0, "procs": 1}),
             mock.patch.object(sf, "active_power_plan", lambda: (GUID_BALANCED, "Balanced")),
@@ -111,17 +140,34 @@ class JournalBase(unittest.TestCase):
             mock.patch.object(sf, "close_processes", lambda names: 0),
             mock.patch.object(sf, "powercfg",
                               lambda *args: SimpleNamespace(returncode=0)),
-            mock.patch.object(sf, "time", SimpleNamespace(sleep=lambda s: None,
-                                                          time=time.time)),
         ]
+        for name, leaf in (("LOG_FILE", "spaceflex.log"), ("SETTINGS_FILE", "settings.json")):
+            if hasattr(sf, name):
+                patches.append(mock.patch.object(sf, name, os.path.join(self.dir, leaf)))
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
         self.addCleanup(shutil.rmtree, self.dir, True)
-        self.addCleanup(setattr, sf, "JOURNAL_FILE", self._journal_file)
 
     def journal(self):
         return sf.load_journal()
+
+
+class IsolationTest(JournalBase):
+    def test_every_config_file_points_into_the_temp_dir(self):
+        self.assertTrue(sf.CONFIG_DIR.startswith(self.dir))
+        for name in ("JOURNAL_FILE", "PROFILE_FILE", "LOG_FILE", "SETTINGS_FILE"):
+            path = getattr(sf, name, None)
+            if path:
+                self.assertTrue(path.startswith(self.dir), f"{name} escapes: {path}")
+
+    def test_logging_works_and_writes_only_inside_the_temp_dir(self):
+        if not hasattr(sf, "log_event"):
+            self.skipTest("this build has no local log")
+        sf.log_event("isolation probe")
+        self.assertTrue(sf.LOG_FILE.startswith(self.dir))
+        with open(sf.LOG_FILE, encoding="utf-8") as f:
+            self.assertIn("isolation probe", f.read())
 
 
 class JournalOrderTest(JournalBase):

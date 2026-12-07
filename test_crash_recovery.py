@@ -1,9 +1,9 @@
-"""Headless checks for crash recovery: the undo offer and the journal's own limits.
+"""Headless checks for crash recovery: the undo offer, clicking it, and the journal's limits.
 
 The recovery path is what runs when a previous session never reached RESTORE. These tests
-drive its real methods with `active_power_plan`/`game_mode_state` faked and `JOURNAL_FILE`
-pointed at a temp file, so no window is created and no power plan or registry value is read
-or written.
+drive its real methods with `active_power_plan`/`game_mode_state` faked and every config
+file pointed at a temp dir, so no window is created and no power plan or registry value is
+read or written.
 """
 import json
 import time
@@ -18,20 +18,17 @@ GUID_HIGH = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
 
 
 class CrashRecoveryTest(JournalBase):
-    def setUp(self):
-        super().setUp()
-        self.offers = []
-        self.app.undo_badge = lambda entry, text=None: self.offers.append((entry, text))
-
     def offered(self):
-        return self.offers[-1]
+        """What the offer is right now: the entry a click would use, and its label."""
+        return self.app.undo_entry, self.app.undo_lbl.text
 
     def test_offer_appears_when_windows_still_differs(self):
         entry_id = sf.journal_add([{"kind": "power_plan", "was": GUID_BALANCED}])
         entry = sf.load_journal()[0]
         self.app._pending_undo_done((entry, GUID_HIGH, False))
-        self.assertEqual(self.offered()[0]["id"], entry_id)
-        self.assertEqual(self.offered()[1], "LAST SESSION LEFT TWEAKS ON - CLICK TO UNDO")
+        offered, text = self.offered()
+        self.assertEqual(offered["id"], entry_id)
+        self.assertEqual(text, "LAST SESSION LEFT TWEAKS ON - CLICK TO UNDO")
         self.assertEqual([e["id"] for e in sf.load_journal()], [entry_id])
 
     def test_offer_appears_for_a_game_mode_only_difference(self):
@@ -40,22 +37,25 @@ class CrashRecoveryTest(JournalBase):
         entry = sf.load_journal()[0]
         # the plan already matches the record again, the Game Mode value does not
         self.app._pending_undo_done((entry, GUID_BALANCED, True))
-        self.assertEqual(self.offered()[0]["id"], entry_id)
+        offered, text = self.offered()
+        self.assertEqual(offered["id"], entry_id)
+        self.assertEqual(text, "LAST SESSION LEFT TWEAKS ON - CLICK TO UNDO")
         self.assertEqual(len(sf.load_journal()), 1)
 
     def test_record_is_dropped_when_windows_already_matches_it(self):
-        entry_id = sf.journal_add([{"kind": "power_plan", "was": GUID_BALANCED},
-                                   {"kind": "game_mode", "was": False, "to": True}])
+        sf.journal_add([{"kind": "power_plan", "was": GUID_BALANCED},
+                        {"kind": "game_mode", "was": False, "to": True}])
         entry = sf.load_journal()[0]
         self.app._pending_undo_done((entry, GUID_BALANCED, False))
         self.assertEqual(sf.load_journal(), [])
-        self.assertEqual(self.offered(), (None, None))
-        self.assertNotIn(entry_id, [e["id"] for e in sf.load_journal()])
+        self.assertIsNone(self.app.undo_entry)
+        self.assertEqual(self.app.undo_lbl.text, "")
 
     def test_no_offer_and_no_change_with_an_empty_journal(self):
         self.assertIsNone(sf.App._pending_undo_scan())
         self.app._pending_undo_done(None)
-        self.assertEqual(self.offers, [])
+        self.assertIsNone(self.app.undo_entry)
+        self.assertEqual(self.app.undo_lbl.text, "")
         self.assertEqual(sf.load_journal(), [])
 
     def test_scan_reads_the_newest_entry_and_the_live_state(self):
@@ -145,6 +145,7 @@ class UndoOfferClickTest(JournalBase):
         self.assertEqual(calls, [("/setactive", GUID_BALANCED), ("gm", False)])
         self.assertGreater(self.app._boost_gen, before)
         self.assertEqual(self.app.notes[-1], "RESTORED POWER PLAN   |   RESTORED GAME MODE")
+        self.assertIn("RESTORING...", self.app.undo_lbl.history)   # feedback before the work
         self.assertEqual(self.app.undo_lbl.text, "")
         self.assertIsNone(self.app.undo_entry)
         self.assertIsNone(self.app.badges[-1])
@@ -156,13 +157,35 @@ class UndoOfferClickTest(JournalBase):
         with mock.patch.object(sf, "game_mode_state", lambda: True):
             self.offer_from_live_state()
         self.assertEqual(self.app.undo_entry["id"], entry_id)
-        gm = []
-        with mock.patch.object(sf, "set_windows_game_mode", lambda v: gm.append(v) or True):
+        powercfg, gm = [], []
+        with mock.patch.object(sf, "powercfg",
+                               lambda *a: powercfg.append(a) or SimpleNamespace(returncode=0)), \
+                mock.patch.object(sf, "set_windows_game_mode",
+                                 lambda v: gm.append(v) or True):
             self.app.undo_last_session()
+        self.assertEqual(powercfg, [])          # the record had no plan item to restore
         self.assertEqual(gm, [None])            # None is the delete case, not a new value
         self.assertEqual(sf.load_journal(), [])
         self.assertEqual(self.app.undo_lbl.text, "")
         self.assertEqual(self.app.notes[-1], "RESTORED GAME MODE")
+
+    def test_a_click_that_fails_part_way_keeps_the_failed_item_on_offer(self):
+        sf.journal_add([{"kind": "power_plan", "was": GUID_BALANCED},
+                        {"kind": "game_mode", "was": False, "to": True}])
+        with mock.patch.object(sf, "active_power_plan", lambda: (GUID_HIGH, "High performance")), \
+                mock.patch.object(sf, "game_mode_state", lambda: True):
+            self.offer_from_live_state()
+        with mock.patch.object(sf, "powercfg",
+                               lambda *a: SimpleNamespace(returncode=0)), \
+                mock.patch.object(sf, "set_windows_game_mode", lambda v: False):
+            self.app.undo_last_session()
+        self.assertEqual(self.app.notes[-1],
+                         "RESTORED POWER PLAN   |   COULD NOT RESTORE GAME MODE")
+        # the half that went back leaves the record; the half that did not stays on offer
+        entries = sf.load_journal()
+        self.assertEqual([i["kind"] for i in entries[0]["items"]], ["game_mode"])
+        self.assertEqual(self.app.undo_entry["id"], entries[0]["id"])
+        self.assertEqual(self.app.undo_lbl.text, "UNDO INCOMPLETE - CLICK TO RETRY")
 
     def test_clicking_without_an_offer_changes_nothing(self):
         entry_id = sf.journal_add([{"kind": "power_plan", "was": GUID_BALANCED}])
