@@ -32,6 +32,8 @@ class FakeLabel:
 class FakeApp:
     """The state _watch_poll touches; start_boost and notify are recorded, never run."""
 
+    AUTO_PRIORITY_TRIES = sf.App.AUTO_PRIORITY_TRIES
+
     def __init__(self, profiles, watch=True, access="full"):
         self.profiles = profiles
         self._watch = tuple(
@@ -43,6 +45,7 @@ class FakeApp:
         self._auto_primed = False
         self._boost_active = 0
         self._boost_gen = 0
+        self._boost_lock = threading.Lock()
         self.prev_plan, self.prev_game_mode, self._gm_saved = None, None, False
         self.journal_id = None
         self._journal_failed = False
@@ -243,6 +246,45 @@ class SelfFiringTest(unittest.TestCase):
         sf.App._restore_worker(app, 2, {"plan": None, "gm": False, "gm_val": None}, None)
         self.assertEqual(app._boost_active, 0,
                          "a restore that a newer boost superseded still releases its count")
+
+
+class PriorityWaitTest(unittest.TestCase):
+    """An auto fire must give the guard back quickly; a LAUNCH may keep waiting."""
+
+    def test_an_auto_fire_asks_for_the_short_wait(self):
+        app = FakeApp([profile(boost=True)])
+        app.fire()
+        _args, kw = app.boosts[0]
+        self.assertEqual(kw.get("tries"), sf.App.AUTO_PRIORITY_TRIES,
+                         "90 s of retries would defer every other profile")
+        self.assertLessEqual(kw["tries"], 5, "the guard has to be free again within seconds")
+
+    def test_the_priority_wait_honours_its_try_limit(self):
+        app = FakeApp([profile(boost=True)])
+        app.safe_after = lambda fn: (fn(), True)[1]
+        app.show_bench = lambda *a: None
+        attempts = []
+        saved = (sf.snapshot, sf.set_priority, sf.close_processes, sf.time, sf.log_event)
+        sf.snapshot = lambda: {"free": 1, "cpu": 1, "procs": 1}
+        sf.set_priority = lambda name: attempts.append(name) or False
+        sf.close_processes = lambda names: 0
+        sf.time = types.SimpleNamespace(sleep=lambda s: None)
+        sf.log_event = lambda *a, **kw: None
+        try:
+            sf.App._boost(app, 0, False, False, [], None, "game.exe", None, 2)
+        finally:
+            sf.snapshot, sf.set_priority, sf.close_processes, sf.time, sf.log_event = saved
+        self.assertEqual(len(attempts), 2, "the wait must stop at its try limit, not run 45 times")
+        self.assertIn("PRIORITY NOT SET", app.notes[-1])
+
+    def test_a_manual_launch_keeps_the_long_wait(self):
+        app = FakeApp([profile(plan=False, close=[], boost=True)])
+        types.MethodType(sf.App.launch_profile, app)(app.profiles[0])
+        args, kw = app.boosts[0]
+        self.assertEqual(len(args), 6, "LAUNCH passes no try limit of its own")
+        self.assertNotIn("tries", kw)
+        self.assertEqual(sf.App.start_boost.__defaults__[-1], 45,
+                         "the default is the 45-try / ~90 s wait a still-starting game needs")
 
 
 class BoostCounterTest(unittest.TestCase):

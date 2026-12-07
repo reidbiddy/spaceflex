@@ -2545,7 +2545,7 @@ class App(ctk.CTk):
         for lbl in (self.game_status, self.pf_status):
             lbl.configure(text=text)
 
-    def start_boost(self, plan, gm, close, launch=None, proc=None, gpu=None):
+    def start_boost(self, plan, gm, close, launch=None, proc=None, gpu=None, tries=45):
         # record what ACTIVATE is about to change while we are still on the main thread,
         # so RESTORE always has something to put back even while the worker is running
         items = []
@@ -2565,13 +2565,14 @@ class App(ctk.CTk):
             self._journal_failed = self.journal_id is None
         log_event(f"boost start plan={int(bool(plan))} gm={int(bool(gm))} close={len(close)}")
         self._boost_gen += 1                # supersede any boost still on the move
-        self._run_worker(self._boost_worker, self._boost_gen, plan, gm, close, launch, proc, gpu)
+        self._run_worker(self._boost_worker, self._boost_gen, plan, gm, close, launch, proc, gpu,
+                         tries)
 
-    def _boost_worker(self, gen, plan, gm, close, launch, proc, gpu):
+    def _boost_worker(self, gen, plan, gm, close, launch, proc, gpu, tries):
         # powercfg, winreg and os.startfile can fail on a locked-down machine; anything
         # escaping here would leave the status stuck on MEASURING... with no report
         try:
-            self._boost(gen, plan, gm, close, launch, proc, gpu)
+            self._boost(gen, plan, gm, close, launch, proc, gpu, tries)
         except Exception:
             self.safe_after(lambda: self.notify(
                 "BOOST FAILED PART WAY - SOME TWEAKS MAY NOT BE APPLIED"))
@@ -2592,7 +2593,7 @@ class App(ctk.CTk):
             self._boost_active -= 1     # the worker never runs, so no finish will ever arrive
             raise
 
-    def _boost(self, gen, plan, gm, close, launch, proc, gpu):
+    def _boost(self, gen, plan, gm, close, launch, proc, gpu, tries):
         def live():
             # RESTORE bumps the generation, so an in-flight boost stops before its next step
             return gen == self._boost_gen
@@ -2633,7 +2634,10 @@ class App(ctk.CTk):
         log_event("boost: " + text)
         self.safe_after(lambda: self.notify(text))
         if proc and live():
-            for _ in range(45):                 # wait up to ~90 s for the game to appear
+            # up to tries x 2 s for the game to appear: 45 for a LAUNCH (~90 s, the game is
+            # still starting), 3 for a self-fired profile, so a protected game cannot hold
+            # the in-flight guard and defer every other profile's fire
+            for _ in range(tries):
                 if not live():
                     break
                 if set_priority(proc):
@@ -2849,7 +2853,8 @@ class App(ctk.CTk):
                          pf.get("path") if pf.get("gpu") else None)
 
     # ---- self-firing profiles
-    AUTO_POLL = 4.0     # seconds between image-name polls while self-firing is armed
+    AUTO_POLL = 4.0             # seconds between image-name polls while self-firing is armed
+    AUTO_PRIORITY_TRIES = 3     # ~6 s: the game is already running, so no 90 s wait
 
     def _armed_profiles(self):
         """The one definition of an armed profile: auto on and a process name to match."""
@@ -2949,7 +2954,8 @@ class App(ctk.CTk):
         self.notify(f"{pf['name'].upper()} STARTED - APPLYING PROFILE{note}")
         self.start_boost(pf.get("plan", False), pf.get("gamemode", False), [], None,
                          pf["process"] if pf.get("boost") else None,
-                         pf.get("path") if pf.get("gpu") else None)
+                         pf.get("path") if pf.get("gpu") else None,
+                         tries=self.AUTO_PRIORITY_TRIES)
 
     # ---- network
     def pg_network(self, fr):
