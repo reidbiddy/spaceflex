@@ -8,6 +8,7 @@ throwaway repo with a local bare remote, so no real checkout, exe or network is 
 import io
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -31,6 +32,17 @@ def write_source(path, version="2.9.5"):
 def read_version(path):
     with open(path, encoding="utf-8") as f:
         return release.get_version(f.read())
+
+
+def remove_tree(path):
+    """shutil.rmtree that clears the read-only bit Windows puts on git objects."""
+    for root, dirs, files in os.walk(path):
+        for name in dirs + files:
+            try:
+                os.chmod(os.path.join(root, name), stat.S_IWRITE)
+            except OSError:
+                pass
+    shutil.rmtree(path, ignore_errors=True)
 
 
 class FakeGit:
@@ -67,7 +79,7 @@ class ReleaseBumpTest(unittest.TestCase):
 
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="sf_release_")
-        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.addCleanup(remove_tree, self.dir)
         self.src = os.path.join(self.dir, "spaceflex.py")
         write_source(self.src)
         self.published = []
@@ -79,6 +91,7 @@ class ReleaseBumpTest(unittest.TestCase):
             mock.patch.object(release, "publish",
                               lambda repo, version: self.published.append((repo, version)) or 0),
             mock.patch.object(release, "default_branch", lambda: "main"),
+            mock.patch.object(release, "remote_default_branch", lambda: "main"),
         ]
         for patch in patches:
             patch.start()
@@ -152,6 +165,26 @@ class ReleaseBumpTest(unittest.TestCase):
         self.assertEqual(read_version(self.src), "2.9.5", "no bump is written")
         self.assertIn("origin/HEAD", self.exit_message)
 
+    def test_a_renamed_remote_default_stops_before_the_bump(self):
+        # GitHub renamed its default to trunk; origin/HEAD still says main, so pushing the
+        # bump to main would leave the tag on trunk's old code.
+        with mock.patch.object(release, "remote_default_branch", lambda: "trunk"):
+            code = self.run_release("3.0.0")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.builds, [], "refuse before building")
+        self.assertEqual(self.published, [])
+        self.assertEqual(read_version(self.src), "2.9.5", "no bump is written")
+        self.assertIn("trunk", self.exit_message)
+        self.assertIn("set-head", self.exit_message)
+
+    def test_an_unreachable_remote_stops_before_the_bump(self):
+        with mock.patch.object(release, "remote_default_branch", lambda: None):
+            code = self.run_release("3.0.0")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.builds, [])
+        self.assertEqual(self.published, [])
+        self.assertIn("Could not confirm", self.exit_message)
+
     def test_a_non_git_checkout_stops_before_the_bump(self):
         code = self.run_release("3.0.0", branch="")
         self.assertNotEqual(code, 0)
@@ -170,7 +203,7 @@ class RealGitBumpTest(unittest.TestCase):
 
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="sf_release_git_")
-        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.addCleanup(remove_tree, self.dir)
         self.repo = os.path.join(self.dir, "repo")
         self.remote = os.path.join(self.dir, "remote.git")
         os.mkdir(self.repo)
@@ -185,7 +218,9 @@ class RealGitBumpTest(unittest.TestCase):
         self.git("-C", self.repo, "add", "spaceflex.py")
         self.git("-C", self.repo, "commit", "-qm", "Initial")
         self.git("-C", self.repo, "remote", "add", "origin", self.remote)
-        # A normal clone has this; it is how release.py learns the default branch.
+        # A normal remote has its default branch already; an unborn HEAD would not answer
+        # `ls-remote --symref origin HEAD`, which release.py asks before publishing.
+        self.git("-C", self.repo, "push", "-q", "origin", "HEAD:main")
         self.git("-C", self.repo, "symbolic-ref", "refs/remotes/origin/HEAD",
                  "refs/remotes/origin/main")
         for patch in (mock.patch.object(release, "ROOT", self.repo),
@@ -201,8 +236,8 @@ class RealGitBumpTest(unittest.TestCase):
     def subject(self, *rev):
         return self.git("-C", self.repo, "log", "-1", "--format=%s", *rev).strip()
 
-    def remote_subject(self):
-        return self.git("--git-dir", self.remote, "log", "-1", "--format=%s", "main").strip()
+    def remote_subject(self, ref="main"):
+        return self.git("--git-dir", self.remote, "log", "-1", "--format=%s", ref).strip()
 
     def remote_version(self):
         return release.get_version(self.git("--git-dir", self.remote, "show",
@@ -229,6 +264,19 @@ class RealGitBumpTest(unittest.TestCase):
         self.assertEqual(committed, ["spaceflex.py"], "only the bump is committed")
         staged = self.git("-C", self.repo, "diff", "--cached", "--name-only").split()
         self.assertEqual(staged, ["review-notes.md"], "their staged file is untouched")
+
+    def test_a_renamed_remote_default_is_refused(self):
+        write_source(self.src, "3.0.0")
+        # origin/HEAD still says main, but the bare's HEAD now points at trunk.
+        self.git("-C", self.repo, "checkout", "-qb", "trunk")
+        self.git("-C", self.repo, "push", "-q", "origin", "trunk")
+        self.git("--git-dir", self.remote, "symbolic-ref", "HEAD", "refs/heads/trunk")
+        self.git("-C", self.repo, "checkout", "-q", "main")
+        with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as caught:
+            release.commit_bump("3.0.0")
+        self.assertIn("origin's default branch is 'trunk'", str(caught.exception))
+        self.assertEqual(self.subject(), "Initial", "nothing committed locally")
+        self.assertEqual(self.remote_subject("trunk"), "Initial")
 
     def test_a_rejected_push_leaves_the_remote_untouched(self):
         write_source(self.src, "3.0.0")

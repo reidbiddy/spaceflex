@@ -105,6 +105,18 @@ def default_branch():
     return name or None
 
 
+def remote_default_branch():
+    """The branch origin's own HEAD points at, or None when origin cannot be asked."""
+    done = subprocess.run(["git", "ls-remote", "--symref", "origin", "HEAD"],
+                          cwd=ROOT, capture_output=True, text=True)
+    if done.returncode != 0:
+        return None
+    for line in done.stdout.splitlines():
+        if line.startswith("ref:") and "refs/heads/" in line:
+            return line.split("refs/heads/", 1)[1].split()[0] or None
+    return None
+
+
 def require_default_branch():
     """Fail when the bump cannot land on the branch the release tag will point at.
 
@@ -129,6 +141,16 @@ def require_default_branch():
         # The tag is created on the default branch, so the bump has to land there too.
         sys.exit(f"On branch '{branch}' but this repo's default branch is '{target}'. "
                  f"Switch to {target} and run again; nothing was tagged or published.")
+    # origin/HEAD is a cache. After a rename on GitHub it can still name the old branch,
+    # and gh tags whatever GitHub calls default now - so ask origin before anything runs.
+    remote = remote_default_branch()
+    if remote is None:
+        sys.exit("Could not confirm origin's default branch - check the network and the "
+                 "`origin` remote, then run this again; nothing was tagged or published.")
+    if remote != target:
+        sys.exit(f"origin/HEAD says '{target}' but origin's default branch is '{remote}'. "
+                 f"Run `git remote set-head origin -a`, switch to {remote} and run this "
+                 f"again; nothing was tagged or published.")
     return target
 
 

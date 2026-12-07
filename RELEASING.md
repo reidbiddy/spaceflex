@@ -18,14 +18,16 @@ release.bat 3.0.0      :: ship that exact version instead of bumping
 What `release.py` does, in order:
 
 1. Stops before writing anything unless this is a git checkout on the default branch
-   (`main`). With no `origin/HEAD` it refuses and names `git remote set-head origin -a`.
+   (`main`). It asks origin which branch that is, so an unset or stale `origin/HEAD` is
+   refused (`git remote set-head origin -a`) instead of tagged.
 2. Rewrites `APP_VERSION` in `spaceflex.py`.
 3. Builds the exe with PyInstaller from `SpaceFlex.spec`. A missing `spaceflex.ico` or a
    failed build stops here with nothing published — the rewrite stays in the working tree,
    uncommitted, so fix the build and run again before committing anything by hand.
 4. Commits the bump as `Release <version>` and pushes `main`, so the tag points at a commit
    that already carries it. A push git rejects stops the run before the tag is created.
-5. Creates `v<version>` with the exe attached, or uploads over an existing tag.
+5. Creates `v<version>` with the exe attached, or uploads over an existing tag. An upload
+   replaces the asset and never moves the tag.
 
 `gh` must be signed in (`gh auth status`). `release.py` finds it in
 `C:\Program Files\GitHub CLI` even when it is not on `PATH`. Unknown arguments are refused
