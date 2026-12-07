@@ -120,6 +120,16 @@ class GpuPrefSetTest(unittest.TestCase):
         self.assertEqual(fake.values, {}, "the stored spelling itself must be removed")
         self.assertFalse(sf.gpu_pref_is_high(self.exe))
 
+    def test_a_path_windows_cannot_key_is_rejected_before_the_registry_is_opened(self):
+        fake = self.fake_registry()
+        self.assertFalse(sf.gpu_pref_set(os.path.join(self.dir, "notes.txt"), True))
+        self.assertEqual(fake.created, [])
+        self.assertEqual(fake.set_calls, [])
+
+    def test_no_registry_module_reports_failure(self):
+        with mock.patch.object(sf, "winreg", None):
+            self.assertFalse(sf.gpu_pref_set(self.exe, True))
+
     def test_off_with_nothing_stored_reports_success_without_deleting(self):
         fake = self.fake_registry()
         self.assertTrue(sf.gpu_pref_set(self.exe, False))
