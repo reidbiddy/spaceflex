@@ -156,6 +156,14 @@ def publish(repo, version):
 
 def main(argv):
     args = argv[1:]
+    unknown = [a for a in args if a != "--dry-run" and not NUMVER_RE.match(a)]
+    if unknown:
+        # Without this, a typo (or --help) falls through to a real release: the version is
+        # bumped and the exe built before anything asks what the argument meant.
+        sys.exit("Unknown argument(s): " + " ".join(unknown) + "\n"
+                 "Usage: python release.py              bump the patch version, build, publish\n"
+                 "       python release.py 3.0.0        publish that exact version\n"
+                 "       python release.py --dry-run    build only, publish nothing")
     dry = "--dry-run" in args
     explicit = next((a for a in args if NUMVER_RE.match(a)), None)
 
