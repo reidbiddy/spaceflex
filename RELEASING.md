@@ -78,5 +78,8 @@ and drafts.
 ## Notes
 
 - Keep `LICENSE_CONFIG["dev_tools"] = False` in anything you sell.
+- License records are HMAC-signed. Records written by older builds still work for 30 days
+  after their last validation while the app tries one online check; keep that migration
+  path tested before shipping a build that changes the record shape.
 - Code signing is separate: an unsigned exe works, but SmartScreen warns until it is signed.
 - The Inno Setup script is gone; recover it with `git show bb87b7f:installer.iss`.

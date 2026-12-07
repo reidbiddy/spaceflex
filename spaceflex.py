@@ -10,6 +10,7 @@ Dev:      python spaceflex.py --dev    (adds the DEV TOOLS page; never ship a bu
 import ctypes
 import glob
 import hashlib
+import hmac
 import json
 import locale
 import math
@@ -1516,6 +1517,14 @@ LICENSE_CONFIG = {
     "recheck_days": 7,         # re-verify with the server this often (offline keeps working)
     "dev_tools": False,        # true = always show DEV TOOLS. MUST be false in builds you sell.
 }
+# The signature key is embedded in every build, so it is not a secret from someone who
+# unpacks the exe: it stops a hand edit, not a determined patcher. The record is deliberately
+# not bound to a machine, so copying license.json between PCs keeps working; seat limits are
+# a separate product decision.
+LICENSE_SIG_KEY = b"sf-license-v1-4f1c9a7e2b8d6350"
+LICENSE_RECORD_VERSION = 1
+LEGACY_LICENSE_DAYS = 30       # an unsigned record from an older build verifies within this
+LICENSE_CLOCK_SKEW = 300       # a timestamp this far ahead is a clock problem, not a license
 PREMIUM_PAGES = {"GAME MODE", "PROFILES", "DISPLAY", "DISK", "BACKGROUND"}
 LICENSE_FILE = os.path.join(CONFIG_DIR, "license.json")
 DEV_FILE = os.path.join(CONFIG_DIR, "dev.json")
@@ -1629,25 +1638,94 @@ def resource_path(name):
     return os.path.join(base, name)
 
 
-def load_license():
+def _license_payload(data):
+    """The signed fields, normalized. Anything else in the file is not covered."""
     try:
-        with open(LICENSE_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except Exception:
+        stamp = int(float(data.get("validated_at") or 0))
+    except (TypeError, ValueError, OverflowError):
+        stamp = 0
+    return {"v": LICENSE_RECORD_VERSION,
+            "key": str(data.get("key") or ""),
+            "email": str(data.get("email") or ""),
+            "valid": bool(data.get("valid")),
+            "validated_at": stamp}
+
+
+def _license_sig(data):
+    """HMAC-SHA256 over the canonical signed fields."""
+    blob = json.dumps(_license_payload(data), sort_keys=True,
+                      separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return hmac.new(LICENSE_SIG_KEY, blob, hashlib.sha256).hexdigest()
+
+
+def load_license():
+    """Read and validate license.json. A hand-edited file must never raise or unlock.
+
+    Returns the record plus two in-memory flags: `_signed` (the signature matched) and
+    `_legacy` (the file has no signature, so an older build wrote it). A signature that does
+    not match is not a record at all and is dropped. A non-numeric, ancient or future
+    `validated_at` is zeroed and `valid` is forced False so the normal recheck runs; that
+    closes the negative-age skip whether or not the record is signed.
+    """
+    raw = _load_json(LICENSE_FILE, dict, {})
+    if not isinstance(raw, dict) or not raw:
         return {}
+    data = dict(raw)
+    data["key"] = data.get("key") if isinstance(data.get("key"), str) else ""
+    data["email"] = data.get("email") if isinstance(data.get("email"), str) else ""
+    data["valid"] = data.get("valid") if isinstance(data.get("valid"), bool) else False
+    stamp = data.get("validated_at")
+    try:
+        stamp_ok = (isinstance(stamp, (int, float)) and not isinstance(stamp, bool)
+                    and math.isfinite(float(stamp)) and stamp > 0)
+    except (TypeError, ValueError, OverflowError):
+        stamp_ok = False
+    data["validated_at"] = int(stamp) if stamp_ok else 0
+    sig = data.pop("sig", None)
+    signed = isinstance(sig, str) and hmac.compare_digest(sig, _license_sig(data))
+    if isinstance(sig, str) and not signed:
+        return {}           # tampered: do not keep the key, do not trust the record
+    now = int(time.time())
+    if (not stamp_ok or data["validated_at"] < 1000000000
+            or data["validated_at"] > now + LICENSE_CLOCK_SKEW):
+        data["validated_at"] = 0
+        data["valid"] = False
+    data["_signed"] = signed
+    data["_legacy"] = not isinstance(sig, str)
+    return data
 
 
 def save_license(data):
-    """Replace license.json atomically, keeping the previous good contents as .bak.
+    """Sign and replace license.json atomically, keeping the previous good file as .bak.
 
-    A truncate-then-write could lose the key in a crash just after activation was reported
-    as successful, and the next launch would fall back to trial or expired.
+    The key is embedded in the build, so this stops a hand edit, not someone who unpacks the
+    exe. It is worth it because the previous shape - any JSON with `valid: true` - cost an
+    attacker seconds. The signature is stripped from private flags, so callers may pass the
+    loaded record back with `_signed`/`_legacy` still on it.
     """
+    payload = _license_payload(data)
+    payload["sig"] = _license_sig(payload)
     try:
-        _write_json(LICENSE_FILE, data, dict)
+        _write_json(LICENSE_FILE, payload, dict)
     except OSError:
         pass
+
+
+def license_trusted(data):
+    """Whether a loaded record may grant premium right now.
+
+    A signed record is trusted until the normal recheck says otherwise. An unsigned record
+    from an older build is trusted for LEGACY_LICENSE_DAYS after its last validation, while
+    check_license() tries to replace it with a signed one.
+    """
+    if not isinstance(data, dict) or not data.get("valid"):
+        return False
+    if data.get("_signed"):
+        return True
+    if not data.get("_legacy"):
+        return False
+    stamp = data.get("validated_at") or 0
+    return 0 < stamp and (time.time() - stamp) <= LEGACY_LICENSE_DAYS * 86400
 
 
 def verify_license(key):
@@ -3467,7 +3545,7 @@ class App(ctk.CTk):
             return "dev"
         key = str(self.lic.get("key") or "")
         test_blocked = key.upper().startswith("TEST-") and not devtools_enabled()
-        if key and self.lic.get("valid") and not test_blocked:
+        if key and license_trusted(self.lic) and not test_blocked:
             return "licensed"
         return "trial" if self.trial_days_left() > 0 else "expired"
 
@@ -3561,6 +3639,8 @@ class App(ctk.CTk):
             if self.lic.get("email"):
                 desc += f"   PURCHASE: {self.lic['email']}"
             desc += "   RECHECKED AUTOMATICALLY."
+            if self.lic.get("_legacy"):
+                desc += "   ONE ONLINE CHECK KEEPS IT ACTIVE."
         elif state == "trial":
             badge, color = "TRIAL", TEXT
             desc = (f"{self.trial_days_left()} DAYS LEFT IN YOUR FREE TRIAL. "
@@ -3569,6 +3649,9 @@ class App(ctk.CTk):
             badge, color = "TRIAL ENDED", ALERT
             desc = ("THE FREE TRIAL HAS ENDED. OVERVIEW, NETWORK, CLEANER AND STARTUP STAY FREE - "
                     "GAME MODE, PROFILES, DISPLAY AND DISK NEED A KEY.")
+            if self.lic.get("key") and self.lic.get("_legacy"):
+                desc = ("THIS LICENSE NEEDS ONE ONLINE CHECK. CONNECT TO THE INTERNET AND "
+                        "REOPEN SPACEFLEX, OR RE-ENTER YOUR KEY.")
         self.lic_badge.configure(text=badge, text_color=color)
         self.lic_desc.configure(text=desc)
 
@@ -3597,7 +3680,8 @@ class App(ctk.CTk):
         if ok:
             remember_secret(key, email)      # before any later breadcrumb can quote them
             log_event("license activated")
-            self.lic = {"key": key, "valid": True, "validated_at": time.time(), "email": email}
+            self.lic = {"key": key, "valid": True, "validated_at": int(time.time()),
+                        "email": email, "_signed": True, "_legacy": False}
             save_license(self.lic)
             self.lic_status.configure(text="ACTIVATED" + (f" - {email}" if email else ""),
                                       text_color=ACCENT)
@@ -3779,9 +3863,12 @@ class App(ctk.CTk):
         key = str(self.lic.get("key") or "")
         if not license_enabled() or not key or key.upper().startswith("TEST-"):
             return
-        age = time.time() - float(self.lic.get("validated_at") or 0)
-        if self.lic.get("valid") and age < LICENSE_CONFIG["recheck_days"] * 86400:
-            return
+        if self.lic.get("_signed") and self.lic.get("valid"):
+            age = time.time() - float(self.lic.get("validated_at") or 0)
+            if age < LICENSE_CONFIG["recheck_days"] * 86400:
+                return
+        # an unsigned legacy record verifies at every launch until one succeeds; a signed
+        # record verifies when it is due or when it is already marked invalid
         threading.Thread(target=self._check_worker, args=(key,), daemon=True).start()
 
     def _check_worker(self, key):
@@ -3792,13 +3879,15 @@ class App(ctk.CTk):
         if self.lic.get("key") != key:
             return
         if ok is True:
-            self.lic.update(valid=True, validated_at=time.time())
+            self.lic.update(valid=True, validated_at=int(time.time()))
             if email:
                 self.lic["email"] = email
             save_license(self.lic)
+            self.lic["_signed"], self.lic["_legacy"] = True, False
         elif ok is False:
             self.lic["valid"] = False
             save_license(self.lic)
+            self.lic["_signed"], self.lic["_legacy"] = True, False
         else:
             return          # offline - keep trusting the last known good state
         self.refresh_access()

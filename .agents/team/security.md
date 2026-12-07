@@ -19,8 +19,14 @@ a substituted update cannot install silently.
 - `verify_license()` POSTs to Gumroad and separates three outcomes: live license, dead key
   (refunded/charged back/ended subscription), and offline (`None`, which never wipes a paid
   license).
-- `App.compute_access()` trusts `license.json`'s `key` plus `valid`; `check_license()`
-  rechecks after `recheck_days` (7) and keeps trusting the last good state while offline.
+- `load_license()` / `save_license()`: the record is HMAC-SHA256 signed over key, email,
+  valid, `validated_at` and a schema version. A signature that does not match is discarded.
+  A non-numeric, ancient or future `validated_at` is zeroed and `valid` is forced False, so
+  the recheck runs instead of being skipped.
+- `compute_access()` trusts a signed record, or an unsigned record from an older build for
+  `LEGACY_LICENSE_DAYS` (30) after its last validation. `check_license()` rechecks a signed
+  record after `recheck_days` (7), verifies a legacy record at every launch until one
+  succeeds, and keeps trusting the last good state while offline.
 - Trial anchors: HKCU `Software\SpaceFlex` (`start`, `seen`) and `settings.json`
   `first_run`. Deleting both restarts the trial - a documented floor, because there is no
   server to ask.
@@ -32,12 +38,10 @@ a substituted update cannot install silently.
 
 ## Attack ladder, cheapest first
 
-1. **Hand-edit `license.json`.** A record with a non-empty `key` and `valid: true` is
-   licensed at launch. `check_license()` rechecks only when `validated_at` is older than
-   `recheck_days`, so a forged future `validated_at` (for example `9999999999`) disables the
-   recheck permanently. A non-numeric `validated_at` is worse: `check_license()` raises
-   inside the Tk callback and never starts the recheck. Cost to attacker: seconds. This is
-   the real hole.
+1. **Edit `license.json`.** The record is signed over its fields, a wrong signature is
+   dropped, and a forged future `validated_at` is zeroed and forced to recheck, so the
+   seconds-long edit no longer works. A patcher who unpacks the exe and recomputes the HMAC
+   with the embedded key still wins; that is the next cost tier, not a regression.
 2. **Share one key across installs.** `verify_license()` sends
    `increment_uses_count: "false"`, and the stored record is bound to no machine and no seat.
    Copying `license.json`, or pasting the same key on ten PCs, leaves every install licensed.

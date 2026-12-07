@@ -31,13 +31,32 @@ there.
 | Auditor | built-in `freebuff-auditor` | no | demanding review of a finished change |
 | Researcher | built-in `researcher-web` | no | outside facts and docs |
 
+## Existing agent skills
+
+The builder, release, ideas and auditor agents already exist as account skills. They are
+available in this chat without a file copy: the coordinator loads one with
+`cloud_read_skill` and puts its steps in the brief, so a subagent never has to resolve a
+skill by name.
+
+- `spaceflex-builder` - feature and fix conventions; the coordinator usually applies it
+  directly.
+- `spaceflex-release` - the build and publish checklist; only when the user asks.
+- `spaceflex-ideas` - ranked feature proposals; proposes and critiques, does not edit.
+- `spaceflex-auditor` - the release-blocker review checklist; the built-in
+  `freebuff-auditor` is the agent that runs it.
+
 ## When to spawn
 
 - **Security**: any change to licensing, the updater, config files, secrets or a release.
 - **Performance**: any change to a scan, worker, timer, startup path or page refresh.
 - **QA**: before committing a behavior change, after any bug fix, and always for the money
   path.
-- **Builder**: any feature or fix that changes `spaceflex.py`.
+- **Builder**: any feature or fix that changes `spaceflex.py`; usually the coordinator
+  itself, or a subagent when the slice is independent.
+- **Release**: only when the user asks to build or publish; the checklist comes from
+  `spaceflex-release` and the coordinator still runs the commands.
+- **Ideas**: when the user asks what to build next, or whether an idea is worth it.
+- **Auditor**: after a finished change, one at a time, before the coordinator reports done.
 
 ## Dispatch rules
 
