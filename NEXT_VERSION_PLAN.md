@@ -202,20 +202,27 @@ SpaceFlex → **no** fire for an already-running process; expired license → no
 ## Open questions — settled
 
 - **Steam / launcher path.** The preference is keyed by the exact executable Windows starts,
-  so a Steam game works when LAUNCH holds the game's own `.exe`
-  (`steamapps\common\<game>\<game>.exe`), exactly like a portable game. A launcher `.exe` is
-  now refused rather than written: `gpu_pref_target()` rejects every image name in
-  `STOPPABLE`'s `LAUNCHER` group (`steam.exe`, `epicgameslauncher.exe`, `battle.net.exe`,
-  `eadesktop.exe`, `ubisoftconnect.exe`, `galaxyclient.exe`, `overwolf.exe`, ...), and the
-  toggle says what to pick instead of leaving a value that lies. Picking the running
-  process's `.exe` stays deferred: BROWSE reaches the same file without a process scan, and
-  the refusal now names the folder to look in.
+  so a Steam game is expected to work when LAUNCH holds the game's own `.exe`
+  (`steamapps\common\<game>\<game>.exe`) - mechanically, from how Windows keys the value;
+  not tested against a Steam install here. A launcher `.exe` is refused rather than written:
+  `gpu_pref_target()` rejects every image name in `STOPPABLE`'s `LAUNCHER` group
+  (`steam.exe`, `epicgameslauncher.exe`, `battle.net.exe`, `eadesktop.exe`,
+  `ubisoftconnect.exe`, `galaxyclient.exe`, `overwolf.exe`, ...), and the toggle says what to
+  pick instead of leaving a value that lies. Two limits are deliberate: OFF still resolves a
+  launcher (`gpu_pref_exe`), so a value an earlier version wrote can be cleared; and the
+  guard covers only the launchers in that table - `RockstarGamesLauncher.exe`,
+  `Playnite.DesktopApp.exe` or `Heroic.exe` would still be written and still do nothing.
+  Extend `STOPPABLE` if that starts to matter. Picking the running process's `.exe` stays
+  deferred: BROWSE reaches the same file without a process scan, and the refusal names the
+  folder to look in.
 - **Journal growth.** Bounded twice, so there is nothing to prune by hand: `journal_add`
   keeps the newest `JOURNAL_MAX` (5) entries and drops anything older than `JOURNAL_DAYS`
-  (7). A user who activates every day holds at most five records; everyone else holds zero
-  or one. Only the newest record is ever offered (`_pending_undo_done` reads `entries[-1]`),
-  and it is dropped when the live plan and Game Mode value already match it, so a leftover
-  record cannot produce a false offer.
+  (7). A record exists only while work is pending, so most users hold zero or one; a user
+  who activates every day and never restores reaches the five-entry cap, which is what the
+  count limit is for. Only the newest record is ever offered (`_pending_undo_scan` reads
+  `entries[-1]`), and it is dropped when the live plan and Game Mode value already match it,
+  so a leftover record cannot produce a false offer. A `ts` that is not a number is skipped
+  instead of raising out of ACTIVATE.
 - **Watcher poll cost.** Measured on this machine (327 processes): one `_poll_names` pass
   costs a **1.0 ms median** (min 0.97, max 1.15 over 7 rounds) — 0.025% of the 4-second
   period. The walk is skipped entirely while no profile is armed (`self._watch` empty), and

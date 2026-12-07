@@ -650,8 +650,15 @@ def journal_add(items):
     if not items:
         return None
     now = time.time()
-    entries = [e for e in load_journal()
-               if now - float(e.get("ts") or 0) < JOURNAL_DAYS * 86400]
+
+    def fresh(e):
+        # a hand-edited journal must not turn ACTIVATE into a traceback on the Tk thread
+        try:
+            return now - float(e.get("ts") or 0) < JOURNAL_DAYS * 86400
+        except (TypeError, ValueError):
+            return False
+
+    entries = [e for e in load_journal() if fresh(e)]
     entry = {"id": f"{int(now)}-{random.randint(1000, 9999)}", "ts": now, "app": APP_VERSION,
              "items": items}
     try:
@@ -1066,23 +1073,35 @@ def is_launcher_exe(path):
     return os.path.basename(game_path(path)).lower() in LAUNCHER_EXES
 
 
-def gpu_pref_target(path):
-    """Absolute path of an existing .exe Windows can key a GPU preference to, or "".
+def gpu_pref_exe(path):
+    """Absolute path of an existing .exe - launcher or not - or "".
 
-    A shortcut, a folder or a launcher would key the wrong program and then do nothing
-    when the game starts, so anything that is not the game's own .exe is rejected here
-    rather than written and silently ignored.
+    Reading and clearing an entry has to work for every path Windows may already hold one
+    for, including a launcher written before the write-side guard existed, so this does not
+    apply the launcher filter that gpu_pref_target does.
     """
     path = game_path(path)
     if not path.lower().endswith(".exe"):
-        return ""
-    if is_launcher_exe(path):
         return ""
     try:
         path = os.path.abspath(path)
         return path if os.path.isfile(path) else ""
     except OSError:
         return ""
+
+
+def gpu_pref_target(path):
+    """Absolute path of an existing .exe Windows can key a GPU preference to, or "".
+
+    A shortcut, a folder or a launcher would key the wrong program and then do nothing
+    when the game starts, so anything that is not the game's own .exe is rejected here
+    rather than written and silently ignored. Only the write side refuses a launcher:
+    gpu_pref_exe still resolves one, so turning the setting off can clear it.
+    """
+    path = gpu_pref_exe(path)
+    if not path or is_launcher_exe(path):
+        return ""
+    return path
 
 
 def _gpu_prefs():
@@ -1106,8 +1125,12 @@ def _gpu_prefs():
 
 
 def gpu_pref_is_high(exe):
-    """True when Windows is set to run this exe on the high-performance GPU."""
-    target = gpu_pref_target(exe)
+    """True when Windows is set to run this exe on the high-performance GPU.
+
+    Reads the value for any existing .exe, a launcher included: the badge reports what
+    Windows holds, and OFF has to be able to confirm that a launcher's value is gone.
+    """
+    target = gpu_pref_exe(exe)
     if not target:
         return False
     hit = _gpu_prefs().get(os.path.normcase(target))
@@ -1128,7 +1151,9 @@ def gpu_pref_set(exe, on):
     is reused when it already has one, otherwise a differently-cased duplicate would show
     up as a second entry in Settings > Display > Graphics.
     """
-    target = gpu_pref_target(exe)
+    # ON is refused for a launcher because the value would never reach the game, but OFF
+    # still has to clear one an earlier version wrote, so only ON uses the filtered target.
+    target = gpu_pref_target(exe) if on else gpu_pref_exe(exe)
     if not target or not winreg:
         return False
     stored = _gpu_prefs().get(os.path.normcase(target))
@@ -2820,11 +2845,13 @@ class App(ctk.CTk):
         """Write or clear the Windows GPU preference for the .exe in the LAUNCH box.
 
         Windows keys this by executable path, so the box has to hold the game itself, not a
-        shortcut and not a launcher. The write runs on a worker and the toggle is put back
-        where it was when the change cannot be confirmed.
+        shortcut and not a launcher. Turning it off also clears a launcher entry an earlier
+        version wrote. The write runs on a worker and the toggle is put back where it was
+        when the change cannot be confirmed.
         """
         boxed = game_path(self.pf_path.get())
-        path = gpu_pref_target(boxed)
+        # OFF resolves a launcher too, so a value left behind can still be cleared here
+        path = gpu_pref_target(boxed) if state else gpu_pref_exe(boxed)
         if not path:
             self.pf_gpu.set_state(False)        # nothing to point the setting at
             if state and is_launcher_exe(boxed):

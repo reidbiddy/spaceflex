@@ -102,6 +102,13 @@ class CrashRecoveryTest(JournalBase):
         self.assertNotIn("e0", [e["id"] for e in kept])
         self.assertNotIn("e1", [e["id"] for e in kept])
 
+    def test_a_junk_timestamp_does_not_stop_a_new_record(self):
+        with open(sf.JOURNAL_FILE, "w", encoding="utf-8") as f:
+            json.dump([{"id": "bad", "ts": "yesterday", "app": "x", "items": []}], f)
+        new_id = sf.journal_add([{"kind": "power_plan", "was": GUID_BALANCED}])
+        self.assertTrue(new_id, "a hand-edited ts must not turn ACTIVATE into a traceback")
+        self.assertEqual([e["id"] for e in self.journal()], [new_id])
+
     def test_load_journal_never_raises_on_junk(self):
         with open(sf.JOURNAL_FILE, "w", encoding="utf-8") as f:
             f.write("not json")
