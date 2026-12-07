@@ -519,15 +519,13 @@ def claim_single_instance(name="Local\\SpaceFlex_instance"):
 def _backup_json(path, expected):
     """Copy path to path + ".bak" while it still parses as expected. Best effort."""
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            if not isinstance(json.load(f), expected):
-                return
+        with open(path, "rb") as f:
+            raw = f.read()
+        if not isinstance(json.loads(raw.decode("utf-8")), expected):
+            return
+        with open(path + ".bak", "wb") as f:
+            f.write(raw)
     except (OSError, ValueError):
-        return
-    try:
-        with open(path, "rb") as src, open(path + ".bak", "wb") as dst:
-            dst.write(src.read())
-    except OSError:
         pass
 
 
@@ -539,49 +537,60 @@ def _quarantine(path):
         pass
 
 
-def load_profiles():
-    """Saved profiles, the last good .bak when the live file is unreadable, else [].
+def _load_json(path, expected, default):
+    """Read a JSON value, the last good .bak when the live file is unreadable, else default.
 
-    A profiles.json that cannot be parsed is moved to profiles.json.bad: the bytes are kept,
-    and the last good .bak is not replaced by them, so a later save cannot erase it.
+    A missing file returns default without touching the .bak, so deleting it stays a
+    deliberate reset. A file that cannot be parsed is moved to path + ".bad", which keeps its
+    bytes and cannot replace the .bak.
     """
     try:
-        with open(PROFILE_FILE, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
-        if isinstance(data, list):
+        if isinstance(data, expected):
             return data
     except FileNotFoundError:
-        return []
+        return default
     except (OSError, ValueError):
         pass
-    _quarantine(PROFILE_FILE)
+    _quarantine(path)
     try:
-        with open(PROFILE_FILE + ".bak", "r", encoding="utf-8") as f:
+        with open(path + ".bak", "r", encoding="utf-8") as f:
             backup = json.load(f)
-        if isinstance(backup, list):
+        if isinstance(backup, expected):
             return backup
     except (OSError, ValueError):
         pass
-    return []
+    return default
 
 
-def save_profiles(profiles):
-    """Write profiles.json atomically, keeping the previous good contents as .bak."""
-    os.makedirs(CONFIG_DIR, exist_ok=True)
-    tmp = PROFILE_FILE + ".tmp"
+def _write_json(path, data, expected):
+    """Replace path atomically, keeping its current good contents as .bak."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(profiles, f, indent=2)
+            json.dump(data, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        _backup_json(PROFILE_FILE, list)
-        os.replace(tmp, PROFILE_FILE)
-    except BaseException:
+        _backup_json(path, expected)
+        os.replace(tmp, path)
+    except Exception:
         try:
             os.remove(tmp)              # leave nothing half-written for the next save
         except OSError:
             pass
         raise
+
+
+def load_profiles():
+    """Saved profiles, the last good profiles.json.bak, else []."""
+    return _load_json(PROFILE_FILE, list, [])
+
+
+def save_profiles(profiles):
+    """Write profiles.json atomically, keeping the previous good contents as .bak."""
+    _write_json(PROFILE_FILE, profiles, list)
 
 
 # ---- undo journal
@@ -1245,53 +1254,13 @@ def load_base_scene(w, h):
 
 
 def load_settings():
-    """Saved settings, the last good .bak when the live file is unreadable, else {}.
-
-    A settings.json that cannot be parsed is moved to settings.json.bad instead of being
-    read (and failing) again on every start; the .bad file keeps the bytes for inspection.
-    """
-    try:
-        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, dict):
-            return data
-    except FileNotFoundError:
-        return {}                   # no file is a normal first run, not a corrupted one
-    except (OSError, ValueError):
-        pass
-    _quarantine(SETTINGS_FILE)
-    try:
-        with open(SETTINGS_FILE + ".bak", "r", encoding="utf-8") as f:
-            backup = json.load(f)
-        if isinstance(backup, dict):
-            return backup
-    except (OSError, ValueError):
-        pass
-    return {}
-
-
-def read_json_with_backup(path, ctor, default):
-    """Compatibility wrapper kept for the stale load_settings one-liner."""
-    return load_settings()
+    """Saved settings, the last good settings.json.bak, else {}."""
+    return _load_json(SETTINGS_FILE, dict, {})
 
 
 def save_settings(data):
-    """Write settings.json atomically: a crash leaves the previous file, kept as .bak."""
-    os.makedirs(CONFIG_DIR, exist_ok=True)
-    tmp = SETTINGS_FILE + ".tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        _backup_json(SETTINGS_FILE, dict)
-        os.replace(tmp, SETTINGS_FILE)
-    except BaseException:
-        try:
-            os.remove(tmp)              # leave nothing half-written for the next save
-        except OSError:
-            pass
-        raise
+    """Write settings.json atomically, keeping the previous good contents as .bak."""
+    _write_json(SETTINGS_FILE, data, dict)
 
 
 # ------------------------------------------------------------ licensing
