@@ -192,6 +192,13 @@ STOPPABLE = {
     "ubisoftconnectwebhelper": ("Ubisoft Connect", "LAUNCHER", True),
     "galaxyclient": ("GOG Galaxy", "LAUNCHER", True),
     "galaxyclienthelper": ("GOG Galaxy", "LAUNCHER", True),
+    "rockstargameslauncher": ("Rockstar Games", "LAUNCHER", True),
+    "amazongames": ("Amazon Games", "LAUNCHER", True),
+    "itch": ("itch.io", "LAUNCHER", True),
+    "heroic": ("Heroic", "LAUNCHER", True),
+    "playnite.desktopapp": ("Playnite", "LAUNCHER", True),
+    "playnite.fullscreenapp": ("Playnite", "LAUNCHER", True),
+    "xboxpcapp": ("Xbox app", "LAUNCHER", True),
     "overwolf": ("Overwolf", "LAUNCHER", True),
     "overwolfbrowser": ("Overwolf", "LAUNCHER", True),
     # updaters and telemetry
@@ -1104,6 +1111,16 @@ def gpu_pref_target(path):
     return path
 
 
+def gpu_pref_resolve(path, on):
+    """The exe a read or write may touch: ON refuses a launcher, OFF still resolves one.
+
+    One owner for that direction rule, so a new caller cannot get it backwards: pointing
+    the setting at a launcher is refused, but a value an earlier version wrote for one has
+    to stay readable and clearable.
+    """
+    return gpu_pref_target(path) if on else gpu_pref_exe(path)
+
+
 def gpu_pref_refusal(path):
     """Why this LAUNCH box cannot take the GPU preference, or "" when it can.
 
@@ -1169,9 +1186,7 @@ def gpu_pref_set(exe, on):
     is reused when it already has one, otherwise a differently-cased duplicate would show
     up as a second entry in Settings > Display > Graphics.
     """
-    # ON is refused for a launcher because the value would never reach the game, but OFF
-    # still has to clear one an earlier version wrote, so only ON uses the filtered target.
-    target = gpu_pref_target(exe) if on else gpu_pref_exe(exe)
+    target = gpu_pref_resolve(exe, on)
     if not target or not winreg:
         return False
     stored = _gpu_prefs().get(os.path.normcase(target))
@@ -2868,8 +2883,7 @@ class App(ctk.CTk):
         when the change cannot be confirmed.
         """
         boxed = game_path(self.pf_path.get())
-        # OFF resolves a launcher too, so a value left behind can still be cleared here
-        path = gpu_pref_target(boxed) if state else gpu_pref_exe(boxed)
+        path = gpu_pref_resolve(boxed, state)
         if not path:
             self.pf_gpu.set_state(False)        # nothing to point the setting at
             note = gpu_pref_refusal(boxed)

@@ -56,9 +56,10 @@ touched by RESTORE or the idea-2 journal. That is what keeps idea 1 independent.
 
 | Piece | Location |
 |---|---|
-| `GPUPREF_KEY`, `GPU_HIGH`, `GPU_LOW` | next to `GPU_BASIC` |
+| `GPUPREF_KEY`, `GPU_HIGH` | next to `GPU_BASIC` |
 | `gpu_pref_exe(path)` | any existing `.exe` → absolute path, else `""`; the read/delete side |
 | `gpu_pref_target(path)` | `gpu_pref_exe` plus a refused launcher; the write side |
+| `gpu_pref_resolve(path, on)` | one owner for "refuse ON, still resolve OFF" |
 | `gpu_pref_refusal(path)` | the message both the toggle and SAVE PROFILE show, or `""` |
 | `_gpu_prefs()` | `{normcase(path): (stored name, data)}`, tolerant of a missing key |
 | `gpu_pref_is_high(exe)` | True when Windows is set to high performance |
@@ -212,11 +213,11 @@ SpaceFlex → **no** fire for an already-running process; expired license → no
   `ubisoftconnect.exe`, `galaxyclient.exe`, `overwolf.exe`, ...), and the toggle says what to
   pick instead of leaving a value that lies. Two limits are deliberate: OFF still resolves a
   launcher (`gpu_pref_exe`), so a value an earlier version wrote can be cleared; and the
-  guard covers only the launchers in that table - `RockstarGamesLauncher.exe`,
-  `Playnite.DesktopApp.exe` or `Heroic.exe` would still be written and still do nothing.
-  Extend `STOPPABLE` if that starts to matter. Picking the running process's `.exe` stays
-  deferred: BROWSE reaches the same file without a process scan, and the refusal names the
-  folder to look in.
+  guard covers only the image names in that table, so a launcher it does not list still
+  passes and still writes a value that does nothing; a new store goes into `STOPPABLE`'s
+  `LAUNCHER` group, which also lists it on BACKGROUND. Picking the running process's
+  `.exe` stays deferred: BROWSE reaches the same file without a process scan, and the
+  refusal names the folder to look in.
 - **Journal growth.** Bounded twice, so there is nothing to prune by hand: `journal_add`
   keeps the newest `JOURNAL_MAX` (5) entries and drops anything older than `JOURNAL_DAYS`
   (7). A record exists only while work is pending, so most users hold zero or one; a user

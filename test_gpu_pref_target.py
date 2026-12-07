@@ -132,7 +132,9 @@ class GpuPrefTargetTest(unittest.TestCase):
     def test_the_launcher_set_covers_the_stores_a_user_would_browse_to(self):
         for name in ("steam.exe", "epicgameslauncher.exe", "battle.net.exe", "origin.exe",
                      "eadesktop.exe", "ubisoftconnect.exe", "galaxyclient.exe",
-                     "riotclientux.exe", "overwolf.exe"):
+                     "riotclientux.exe", "overwolf.exe", "rockstargameslauncher.exe",
+                     "playnite.desktopapp.exe", "itch.exe", "heroic.exe", "amazongames.exe",
+                     "xboxpcapp.exe"):
             with self.subTest(name=name):
                 self.assertIn(name, sf.LAUNCHER_EXES)
 
@@ -237,24 +239,27 @@ class GpuToggleTest(unittest.TestCase):
         app = types.SimpleNamespace(pf_path=FakeField(path), pf_gpu=FakeToggle(),
                                     pf_status=FakeStatus(),
                                     _gpu_pref_worker=sf.App._gpu_pref_worker)
-        shown = []
+        shown, asked = [], []
         with mock.patch.object(sf.messagebox, "showinfo", lambda *a: shown.append(a)), \
-                mock.patch.object(sf.messagebox, "askyesno", lambda *a: ask), \
+                mock.patch.object(sf.messagebox, "askyesno",
+                                  lambda *a: asked.append(a) or ask), \
                 mock.patch.object(sf.threading, "Thread", Recorder):
             sf.App.set_profile_gpu(app, state)
-        return app, shown, Recorder.started
+        return app, shown, Recorder.started, asked
 
     def test_a_launcher_is_refused_named_and_never_written(self):
-        app, shown, threads = self.press(self.make("Steam.exe"), True)
+        app, shown, threads, asked = self.press(self.make("Steam.exe"), True)
         self.assertEqual(threads, [], "a launcher must never reach the registry")
+        self.assertEqual(asked, [], "nothing is confirmed for a path that was refused")
         self.assertEqual(len(shown), 1, "the refusal has to be explained")
         self.assertIn("launcher, not the game", shown[0][1])
         self.assertIn("steamapps", shown[0][1], "say where the game's own .exe usually is")
         self.assertFalse(app.pf_gpu.state, "the switch goes back where it was")
 
     def test_off_still_sends_a_launcher_to_the_worker(self):
-        _app, shown, threads = self.press(self.make("Steam.exe"), False)
+        _app, shown, threads, asked = self.press(self.make("Steam.exe"), False)
         self.assertEqual(shown, [], "clearing needs no explanation")
+        self.assertEqual(asked, [], "clearing needs no confirmation either")
         self.assertEqual(len(threads), 1, "OFF must still reach the delete worker")
         self.assertIs(threads[0].target, sf.App._gpu_pref_worker)
         self.assertEqual(threads[0].args,
@@ -262,22 +267,26 @@ class GpuToggleTest(unittest.TestCase):
 
     def test_a_real_game_exe_asks_once_then_starts_the_worker(self):
         game = self.make("Game.exe")
-        app, shown, threads = self.press(game, True, ask=True)
+        app, shown, threads, asked = self.press(game, True, ask=True)
         self.assertEqual(shown, [])
+        self.assertEqual(len(asked), 1, "the confirmation is part of the flow")
+        self.assertIn(os.path.abspath(game), asked[0][1], "the dialog names the exe it will set")
         self.assertEqual(len(threads), 1, "a game's own .exe must reach the write worker")
         self.assertIs(threads[0].target, sf.App._gpu_pref_worker)
         self.assertEqual(threads[0].args, (os.path.abspath(game), True))
         self.assertTrue(app.pf_gpu.state, "a confirmed write leaves the switch on")
 
     def test_declining_the_question_starts_nothing(self):
-        app, shown, threads = self.press(self.make("Game.exe"), True, ask=False)
+        app, shown, threads, asked = self.press(self.make("Game.exe"), True, ask=False)
         self.assertEqual(shown, [])
+        self.assertEqual(len(asked), 1)
         self.assertEqual(threads, [], "no means no registry write")
         self.assertFalse(app.pf_gpu.state)
 
     def test_a_path_that_is_not_an_exe_keeps_the_old_message(self):
-        _app, shown, threads = self.press(os.path.join(self.dir, "Gone.exe"), True)
+        _app, shown, threads, asked = self.press(os.path.join(self.dir, "Gone.exe"), True)
         self.assertEqual(threads, [])
+        self.assertEqual(asked, [])
         self.assertEqual(len(shown), 1)
         self.assertIn("Put the game's .exe in LAUNCH first", shown[0][1])
 
