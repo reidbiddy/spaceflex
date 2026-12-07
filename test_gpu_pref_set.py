@@ -22,23 +22,28 @@ class FakeWinreg:
     KEY_SET_VALUE = 0x0002
 
     def __init__(self, values=None, key_exists=True, ignore_set=False, ignore_delete=False,
-                 deny_set=False, deny_delete=False):
+                 deny_create=False, deny_set=False, deny_delete=False):
         self.values = dict(values or {})
         self.key_exists = key_exists
+        self.opens = []
         self.created = []
         self.set_calls = []
         self.deletes = []
         self.ignore_set = ignore_set
         self.ignore_delete = ignore_delete
+        self.deny_create = deny_create
         self.deny_set = deny_set
         self.deny_delete = deny_delete
 
     def CreateKeyEx(self, root, path, reserved=0, access=0):
         self.created.append((root, path, access))
+        if self.deny_create:
+            raise PermissionError(13, "Access is denied")
         self.key_exists = True
         return nullcontext()
 
     def OpenKey(self, root, path):
+        self.opens.append((root, path))
         if not self.key_exists:
             raise FileNotFoundError(2, "The system cannot find the file specified")
         return nullcontext()
@@ -128,8 +133,15 @@ class GpuPrefSetTest(unittest.TestCase):
     def test_a_path_windows_cannot_key_is_rejected_before_the_registry_is_opened(self):
         fake = self.fake_registry()
         self.assertFalse(sf.gpu_pref_set(os.path.join(self.dir, "notes.txt"), True))
+        self.assertEqual(fake.opens, [], "the key must not even be opened for a path it cannot use")
         self.assertEqual(fake.created, [])
         self.assertEqual(fake.set_calls, [])
+
+    def test_a_denied_key_creation_is_reported_as_failure(self):
+        fake = self.fake_registry(key_exists=False, deny_create=True)
+        self.assertFalse(sf.gpu_pref_set(self.exe, True))
+        self.assertEqual(fake.set_calls, [])
+        self.assertEqual(fake.values, {}, "a key that could not be created holds nothing")
 
     def test_no_registry_module_reports_failure(self):
         with mock.patch.object(sf, "winreg", None):
