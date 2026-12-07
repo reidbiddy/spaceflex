@@ -8,15 +8,25 @@ import os
 import subprocess
 import sys
 import unittest
+import uuid
 
 import spaceflex as sf
 
-CHILD = "import spaceflex as sf; print('BUSY' if not sf.claim_single_instance() else 'FREE')"
+
+def child_source(name):
+    return ("import spaceflex as sf; "
+            f"print('BUSY' if not sf.claim_single_instance({name!r}) else 'FREE')")
 
 
 class SingleInstanceTest(unittest.TestCase):
+    def setUp(self):
+        # a name of its own: the real app's mutex may be held by a copy the user has open,
+        # and a test must not fail (or block) because of that
+        self.name = "Local\\SpaceFlex_test_" + uuid.uuid4().hex
+
     def child(self):
-        out = subprocess.run([sys.executable, "-c", CHILD], capture_output=True, text=True,
+        out = subprocess.run([sys.executable, "-c", child_source(self.name)],
+                             capture_output=True, text=True,
                              cwd=os.path.dirname(os.path.abspath(sf.__file__)), timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
         return out.stdout.strip()
@@ -28,13 +38,13 @@ class SingleInstanceTest(unittest.TestCase):
         sf.INSTANCE_MUTEX = None
 
     def test_holder_refuses_a_second_copy_and_frees_the_name(self):
-        self.assertTrue(sf.claim_single_instance())
+        self.assertTrue(sf.claim_single_instance(self.name))
         # the same process asking twice is refused, exactly as a second copy would be
-        self.assertFalse(sf.claim_single_instance())
+        self.assertFalse(sf.claim_single_instance(self.name))
         # ...and a genuinely separate process sees the name held
         self.assertEqual(self.child(), "BUSY")
         self.release()
-        self.assertTrue(sf.claim_single_instance())     # free again once the handle is closed
+        self.assertTrue(sf.claim_single_instance(self.name))   # free once the handle is closed
         self.release()
         self.assertEqual(self.child(), "FREE")
 

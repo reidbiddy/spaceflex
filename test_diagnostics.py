@@ -139,10 +139,16 @@ class LogFileTest(LogFixture):
         self.assertIn("(no entries yet)", text)
         self.assertIn("GPU UNKNOWN", text)
 
-    def test_diagnostics_text_is_redacted_again_on_copy(self):
-        sf.log_event(f"opened {HOME}\\notes.txt")     # already redacted at write
-        text = sf.diagnostics_text()
-        self.assertNotIn(USER, text)
+    def test_diagnostics_text_redacts_a_raw_line_written_by_something_else(self):
+        # the copy path must redact on its own, not rely on log_event having done it
+        sf.remember_secret("KEY-9999-8888")
+        with open(sf.LOG_FILE, "w", encoding="utf-8") as f:
+            f.write(f"raw KEY-9999-8888 alice@example.com {HOME}\\notes.txt\n")
+        with mock.patch.dict(os.environ, {"USERPROFILE": HOME, "USERNAME": USER}):
+            text = sf.diagnostics_text()
+        for leaked in ("KEY-9999", "alice@example.com", USER):
+            self.assertNotIn(leaked, text)
+        self.assertIn("[redacted]", text)
 
 
 class CrashHookTest(LogFixture):
@@ -154,7 +160,7 @@ class CrashHookTest(LogFixture):
                     mock.patch.object(sf.threading, "__excepthook__", lambda *a: None):
                 sf.install_crash_log()
                 try:
-                    raise ValueError(f"boom at {HOME}")
+                    raise ValueError(f"main boom at {HOME}")
                 except ValueError:
                     sf.sys.excepthook(*sys.exc_info())
                 sf.threading.excepthook(types.SimpleNamespace(
@@ -164,10 +170,10 @@ class CrashHookTest(LogFixture):
             sys.excepthook, threading.excepthook = saved[0], saved[1]
             sf.sys.__excepthook__, sf.threading.__excepthook__ = saved[2], saved[3]
         log = self.read()
-        self.assertIn("CRASH", log)
-        self.assertIn("boom", log)
-        self.assertIn("worker boom", log)
-        self.assertIn("CRASH in scan", log)
+        # the exact prefixes prove each hook ran, not just that some crash was logged
+        self.assertIn("CRASH: Traceback", log)
+        self.assertIn("ValueError: main boom", log)
+        self.assertIn("CRASH in scan: RuntimeError: worker boom", log)
         self.assertNotIn(USER, log)
         self.assertNotIn("Alice_Builds", log)
 

@@ -949,17 +949,22 @@ def redact(text):
     return text
 
 
+def _rotate_log():
+    """Keep one previous log file, so the live one cannot grow without bound."""
+    try:
+        if os.path.getsize(LOG_FILE) > LOG_MAX_BYTES:
+            os.replace(LOG_FILE, LOG_FILE + ".1")
+    except OSError:
+        pass
+
+
 def log_event(message):
     """Append one timestamped, redacted line to the local log. Never raises."""
     try:
         line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {redact(message)}\n"
         with _log_lock:
             os.makedirs(CONFIG_DIR, exist_ok=True)
-            try:
-                if os.path.getsize(LOG_FILE) > LOG_MAX_BYTES:
-                    os.replace(LOG_FILE, LOG_FILE + ".1")     # keep one previous file
-            except OSError:
-                pass
+            _rotate_log()
             with open(LOG_FILE, "a", encoding="utf-8") as f:
                 f.write(line)
     except Exception:
@@ -1967,6 +1972,14 @@ class App(ctk.CTk):
             b.pack(side="left", fill="x", expand=True)
             self.nav[name] = (b, strip)
 
+        # pinned to the sidebar, not the bottom bar: the bar's right side is shared with
+        # the update and undo labels, and a diagnostics link packed there is squeezed to
+        # nothing whenever an update is offered - exactly when support is most needed
+        self.diag_lbl = ctk.CTkLabel(side, text="COPY DIAGNOSTICS", font=MONO_S, text_color=MUTED,
+                                     cursor="hand2")
+        self.diag_lbl.pack(side="bottom", anchor="w", padx=20, pady=(0, 18))
+        self.diag_lbl.bind("<Button-1>", lambda e: self.copy_diagnostics())
+
         self.refresh_nav_locks()
         bar = ctk.CTkFrame(self, height=26, corner_radius=0, fg_color="#07090b")
         bar.grid(row=1, column=0, columnspan=2, sticky="ew")
@@ -1980,10 +1993,6 @@ class App(ctk.CTk):
         self.undo_lbl.bind("<Button-1>", lambda e: self.undo_last_session())
         self.clock = ctk.CTkLabel(bar, text="", font=MONO_S, text_color=ACCENT)
         self.clock.pack(side="right", padx=14)
-        self.diag_lbl = ctk.CTkLabel(bar, text="COPY DIAGNOSTICS", font=MONO_S, text_color=MUTED,
-                                     cursor="hand2")
-        self.diag_lbl.pack(side="right")
-        self.diag_lbl.bind("<Button-1>", lambda e: self.copy_diagnostics())
 
         self.show("OVERVIEW")
         self.after(1200, self.check_pending_undo)
@@ -3386,6 +3395,7 @@ class App(ctk.CTk):
             self.lic_status.configure(text=msg, text_color=ALERT)
             return
         if ok:
+            remember_secret(key, email)      # before any later breadcrumb can quote them
             self.lic = {"key": key, "valid": True, "validated_at": time.time(), "email": email}
             save_license(self.lic)
             self.lic_status.configure(text="ACTIVATED" + (f" - {email}" if email else ""),
