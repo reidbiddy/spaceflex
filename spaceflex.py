@@ -500,6 +500,10 @@ TEMPLATES = {"Fortnite": "FortniteClient-Win64-Shipping.exe", "Roblox": "RobloxP
              "Valorant": "VALORANT-Win64-Shipping.exe", "Counter-Strike 2": "cs2.exe",
              "Minecraft (Java)": "javaw.exe", "League of Legends": "League of Legends.exe"}
 
+# Image names shared by many unrelated programs. A profile watching one of these cannot be
+# confirmed by name alone, so AUTO applies it and says so instead of pretending it knows.
+GENERIC_NAMES = {"javaw.exe", "java.exe", "python.exe", "pythonw.exe"}
+
 
 # ---- single instance
 # journal.json and profiles.json are whole-file rewrites built from a read, so the autostart
@@ -1551,10 +1555,13 @@ def load_license():
 
 
 def save_license(data):
-    os.makedirs(CONFIG_DIR, exist_ok=True)
+    """Replace license.json atomically, keeping the previous good contents as .bak.
+
+    A truncate-then-write could lose the key in a crash just after activation was reported
+    as successful, and the next launch would fall back to trial or expired.
+    """
     try:
-        with open(LICENSE_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+        _write_json(LICENSE_FILE, data, dict)
     except OSError:
         pass
 
@@ -2926,8 +2933,22 @@ class App(ctk.CTk):
         then never fired, with nothing on screen to say why. The path stays a hint for
         everything else, just not an identity the watcher can test.
         """
-        path = (path or "").strip().lower()
+        # quotes are accepted the way gpu_pref_target accepts them: a pasted "C:\...exe"
+        # must keep its discriminator instead of silently losing the guard
+        path = (path or "").strip().strip('"').strip().lower()
         return path if path.endswith(".exe") else ""
+
+    @staticmethod
+    def _generic_watch(name, want, exes_seen):
+        """True when the running program cannot be told apart by its image name alone.
+
+        With an .exe in LAUNCH, a path that did not match means the name belongs to another
+        program. Without one (a shortcut or a launcher), a shared image name like javaw.exe
+        is all there is: still worth applying, never worth claiming as confirmed.
+        """
+        if want:
+            return not exes_seen
+        return name in GENERIC_NAMES
 
     def _publish_watch(self):
         """Hand the watcher a plain snapshot: it must never read self.profiles off-thread."""
@@ -2978,7 +2999,12 @@ class App(ctk.CTk):
         if not (self._watch and self.watch_on.get() and self.access != "expired"):
             self._auto_seen, self._auto_primed = {}, False
             return
-        paths = dict(self._watch)                 # image name -> game path, "" when unknown
+        # image name -> the .exe to check against, "" when unknown. An .exe from any
+        # profile wins over an empty hint from a shortcut on the same name, so one profile's
+        # shortcut cannot remove another profile's guard.
+        paths = {}
+        for seen_name, seen_path in self._watch:
+            paths[seen_name] = paths.get(seen_name) or seen_path
         matched = set()
         for name in paths.keys() & seen:
             want, exes_seen = paths[name], exes.get(name) or set()
@@ -3011,7 +3037,7 @@ class App(ctk.CTk):
         # not whichever happens to sit first in the list
         want = paths[name]
         pf = next((c for c in armed if want and self._watch_path(c.get("path")) == want), armed[0])
-        self.auto_activate(pf, generic_name=bool(want) and not exes.get(name))
+        self.auto_activate(pf, generic_name=self._generic_watch(name, want, exes.get(name)))
 
     def auto_activate(self, pf, generic_name=False):
         """Apply a profile because its game started - nothing a game start cannot justify.

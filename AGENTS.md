@@ -78,6 +78,9 @@ python release.py 3.0.0         # explicit version
 ## Verifying changes
 
 - `python -m py_compile spaceflex.py` always.
+- Run the tests before a commit: `for f in test_*.py; do python "$f"; done` — each module is
+  a standalone `unittest` runner, and all of them must pass. They fake the registry, the
+  power plan, the process table and the network, so they are safe on a working machine.
 - `python release.py --dry-run` for anything touching the build, then check the exe:
   `pefile` reporting 7 `RT_ICON` entries and `spaceflex.ico` present in the bundle.
 - A GUI smoke test needs a real `mainloop()`. Driving the app with `update()` in a loop

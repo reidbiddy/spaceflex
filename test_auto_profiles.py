@@ -38,6 +38,7 @@ class FakeApp:
         self.profiles = profiles
         self._armed_profiles = types.MethodType(sf.App._armed_profiles, self)
         self._watch_path = sf.App._watch_path      # static, so it takes the path only
+        self._generic_watch = sf.App._generic_watch
         sf.App._publish_watch(self)      # the real snapshot, so this fake cannot drift from it
         self.watch_on = FakeToggle(watch)
         self.access = access
@@ -486,6 +487,30 @@ class WatchSnapshotTest(unittest.TestCase):
         app = FakeApp([profile(path=r"C:\Games\My Game.lnk")])
         self.assertEqual(len(app.fire()), 1,
                          "a shortcut in LAUNCH used to match the profile away every poll")
+
+    def test_a_quoted_exe_keeps_its_discriminator(self):
+        app = FakeApp([profile(path='"C:\\Games\\game.exe"')])
+        self.assertEqual(app._watch, (("game.exe", r"c:\games\game.exe"),),
+                         "a pasted quoted path must not silently lose the exe guard")
+
+    def test_a_shortcut_on_a_generic_image_name_still_warns(self):
+        app = FakeApp([profile(process="javaw.exe", path=r"C:\Games\Minecraft.lnk")])
+        self.assertEqual(len(app.fire({"javaw.exe"})), 1)
+        self.assertIn("GENERIC NAME", app.notes[0],
+                      "javaw.exe is every Java tool; AUTO must not claim it is confirmed")
+
+    def test_a_shortcut_on_a_specific_name_stays_quiet(self):
+        app = FakeApp([profile(path=r"C:\Games\My Game.lnk")])
+        app.fire()
+        self.assertNotIn("GENERIC NAME", app.notes[0])
+
+    def test_a_shortcut_cannot_remove_another_profiles_exe_guard(self):
+        app = FakeApp([profile(name="Guarded", path=r"C:\Games\game.exe"),
+                       profile(name="Link", path=r"C:\Games\game.lnk")])
+        for _ in range(3):
+            app.poll({"game.exe"}, {"game.exe": {r"c:\somewhere\else.exe"}})
+        self.assertEqual(app.boosts, [],
+                         "an empty hint must not win the name map and let the guarded fire")
 
     def test_the_profile_whose_exe_matched_wins_over_one_that_did_not(self):
         app = FakeApp([profile(name="Launcher", path=""),
