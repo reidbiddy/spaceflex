@@ -211,6 +211,99 @@ class BoostCounterTest(unittest.TestCase):
         self.assertEqual(app._boost_active, 0)
 
 
+class WatchLoopTest(unittest.TestCase):
+    """Drives the real watch_games loop with a fake clock and a fake window."""
+
+    class LoopApp:
+        AUTO_POLL = 4.0
+
+        def __init__(self, watch, iterations, results=None):
+            self._watch = watch
+            self._iterations = iterations
+            self._results = list(results or [])
+            self._reads = 0
+            self.sleeps = []
+            self.polls = []
+            self.dispatched = []
+            self.decided = []
+            self.safe_result = True
+            self.raises = 0
+
+        @property
+        def _closing(self):
+            self._reads += 1
+            return self._reads > self._iterations
+
+        def _poll_names(self, wanted, need_exe):
+            self.polls.append((wanted, need_exe))
+            if self.raises:
+                self.raises -= 1
+                raise RuntimeError("psutil blew up")
+            return self._results.pop(0) if self._results else ({}, {})
+
+        def safe_after(self, func):
+            self.dispatched.append(func)
+            return self.safe_result
+
+        def _watch_poll(self, found, exes):
+            self.decided.append((found, exes))
+
+    def run_loop(self, app):
+        saved = sf.time
+        sf.time = types.SimpleNamespace(sleep=app.sleeps.append)
+        try:
+            sf.App.watch_games(app)
+        finally:
+            sf.time = saved
+
+    def test_nothing_armed_means_no_process_walk(self):
+        app = self.LoopApp((), iterations=3)
+        self.run_loop(app)
+        self.assertEqual(app.polls, [], "an unarmed watcher must not touch psutil")
+        self.assertEqual(app.sleeps, [4.0, 4.0, 4.0])
+
+    def test_a_poll_hands_its_result_to_the_decision(self):
+        app = self.LoopApp((("game.exe", ""),), iterations=1,
+                           results=[({"game.exe": [7]}, {"game.exe": {r"c:\g.exe"}})])
+        self.run_loop(app)
+        self.assertEqual(app.polls, [({"game.exe"}, set())])
+        self.assertEqual(len(app.dispatched), 1, "the decision runs through safe_after")
+        app.dispatched[0]()
+        self.assertEqual(app.decided, [({"game.exe": [7]}, {"game.exe": {r"c:\g.exe"}})])
+
+    def test_only_profiles_with_a_path_ask_for_an_exe(self):
+        app = self.LoopApp((("game.exe", ""), ("javaw.exe", r"c:\mc\javaw.exe")),
+                           iterations=1)
+        self.run_loop(app)
+        self.assertEqual(app.polls, [({"game.exe", "javaw.exe"}, {"javaw.exe"})])
+
+    def test_a_dead_window_ends_the_thread(self):
+        app = self.LoopApp((("game.exe", ""),), iterations=5)
+        app.safe_result = False
+        self.run_loop(app)
+        self.assertEqual(len(app.polls), 1, "a gone window must stop polling, not spin on")
+
+    def test_one_bad_walk_does_not_end_auto_mode(self):
+        app = self.LoopApp((("game.exe", ""),), iterations=2, results=[({}, {})])
+        app.raises = 1
+        self.run_loop(app)
+        self.assertEqual(len(app.polls), 2, "a psutil error must not kill the session")
+        self.assertEqual(len(app.dispatched), 1)
+
+
+class PublishWatchTest(unittest.TestCase):
+    def test_snapshot_holds_only_armed_profiles_lowercased(self):
+        app = types.SimpleNamespace(profiles=[
+            {"name": "A", "process": "Game.EXE", "path": r"C:\Games\game.exe", "auto": True},
+            {"name": "B", "process": "other.exe", "path": "", "auto": False},
+            {"name": "C", "process": "   ", "path": "", "auto": True},
+            {"name": "D", "process": "NoPath.exe", "auto": True},
+        ])
+        sf.App._publish_watch(app)
+        self.assertEqual(app._watch, (("game.exe", r"c:\games\game.exe"), ("nopath.exe", "")),
+                         "unarmed, blank and path-less profiles are handled exactly once")
+
+
 class PollNamesTest(unittest.TestCase):
     class FakeError(Exception):
         pass
