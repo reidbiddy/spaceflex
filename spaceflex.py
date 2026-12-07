@@ -1896,6 +1896,12 @@ def field(parent, placeholder=""):
 # ------------------------------------------------------------ sidebar
 # names in the rail, in display order, mapped to the page builder method each one calls.
 # The layout test builds the same rows from this dict, so the two cannot drift apart.
+# layout facts the rail test builds at: the smallest supported window, the rail's fixed
+# width, and the bottom bar's share of the height
+MIN_WIDTH, MIN_HEIGHT = 1000, 620
+RAIL_WIDTH = 210
+STATUS_BAR_HEIGHT = 26
+
 PAGE_BUILDERS = {
     "OVERVIEW": "pg_overview",
     "GAME MODE": "pg_game",
@@ -1918,7 +1924,7 @@ def build_sidebar(app, builders):
     Kept out of App.__init__ so the headless layout test can build the real rail in a
     1000x620 window - the app's minimum size - and check the link is actually on screen.
     """
-    side = ctk.CTkFrame(app, width=210, corner_radius=0, fg_color=PANEL,
+    side = ctk.CTkFrame(app, width=RAIL_WIDTH, corner_radius=0, fg_color=PANEL,
                         border_width=1, border_color=BORDER)
     side.grid(row=0, column=0, sticky="ns")
     side.pack_propagate(False)
@@ -1968,7 +1974,7 @@ class App(ctk.CTk):
         super().__init__()
         self.title(f"{APP_NAME} {APP_VERSION}")
         self.geometry("1060x700")
-        self.minsize(1000, 620)
+        self.minsize(MIN_WIDTH, MIN_HEIGHT)
         self.configure(fg_color=BG)
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
@@ -2024,7 +2030,7 @@ class App(ctk.CTk):
         _, self.diag_lbl = build_sidebar(self, builders)
 
         self.refresh_nav_locks()
-        bar = ctk.CTkFrame(self, height=26, corner_radius=0, fg_color="#07090b")
+        bar = ctk.CTkFrame(self, height=STATUS_BAR_HEIGHT, corner_radius=0, fg_color="#07090b")
         bar.grid(row=1, column=0, columnspan=2, sticky="ew")
         self.status = ctk.CTkLabel(bar, text="", font=MONO_S, text_color=MUTED)
         self.status.pack(side="left", padx=14)

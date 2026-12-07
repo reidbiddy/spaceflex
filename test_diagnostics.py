@@ -186,6 +186,10 @@ class ReportSplitTest(LogFixture):
         self.assertNotIn("RECENT LOG", header)
         self.assertNotIn(sf.CONFIG_DIR, header)
 
+    def test_compose_redacts_only_the_body_and_never_the_header(self):
+        report = sf.compose_diagnostics("HEAD alice@example.com", "body bob@example.com")
+        self.assertEqual(report, "HEAD alice@example.com\nbody <email>")
+
     def test_recent_log_is_raw_and_compose_is_where_redaction_happens(self):
         sf.remember_secret("KEY-7777-1111")
         with open(sf.LOG_FILE, "w", encoding="utf-8") as f:
