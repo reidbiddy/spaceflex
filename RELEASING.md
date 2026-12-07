@@ -17,8 +17,8 @@ release.bat 3.0.0      :: ship that exact version instead of bumping
 `release.bat` is a wrapper: it puts `gh.exe` on PATH and calls `python release.py %*`.
 What `release.py` does, in order:
 
-1. Refuses to run unless HEAD is the repo's default branch (`main`) — before anything is
-   written.
+1. Stops before writing anything when HEAD is not the repo's default branch (`main`). With
+   no `origin/HEAD` it cannot tell, and proceeds.
 2. Rewrites `APP_VERSION` in `spaceflex.py`.
 3. Builds the exe with PyInstaller from `SpaceFlex.spec`. A missing `spaceflex.ico` or a
    failed build stops here with nothing published — the rewrite stays in the working tree,
@@ -61,10 +61,10 @@ Expected: `RT_ICON entries: 7` and `spaceflex.ico bundled: True`.
 
 The bottom bar reads `https://api.github.com/repos/reidbiddy/spaceflex/releases/latest`,
 takes the first `.exe` asset, verifies the SHA-256 GitHub publishes for it when the API
-supplies one, downloads it to
-`%TEMP%`, and swaps the running exe through a batch file. So the release must carry an exe
-(`release.py` uploads `dist/SpaceFlex.exe`). Marking a release as prerelease keeps it away
-from the updater: `/releases/latest` skips prereleases and drafts.
+supplies one, downloads it to `%TEMP%`, and swaps the running exe through a batch file. So
+the release must carry an exe (`release.py` uploads `dist/SpaceFlex.exe`). Marking a
+release as prerelease keeps it away from the updater: `/releases/latest` skips prereleases
+and drafts.
 
 ## Local builds
 
@@ -74,10 +74,9 @@ from the updater: `/releases/latest` skips prereleases and drafts.
 
 ## The installer is optional and historical
 
-`installer.iss` is an Inno Setup 6 script for a per-user install
-(`%LOCALAPPDATA%\Programs\SpaceFlex`, no admin). It is compiled by hand in Inno Setup, its
-`AppVersion` is still 2.9.2, and `installer\` holds Setup files up to 2.9.2. It is not part
-of the release path; the updater replaces the portable exe in place.
+`installer.iss` is a hand-compiled Inno Setup 6 script (per-user, no admin); its
+`AppVersion` is still 2.9.2 and `installer\` stops there. It is not part of the release
+path — the updater replaces the portable exe in place.
 
 ## Notes
 

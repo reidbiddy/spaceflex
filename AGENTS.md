@@ -35,7 +35,6 @@ python release.py --dry-run     # build only: no bump, no publish
 
 - Use the no-version form. `python release.py 3.0.0 --dry-run` rewrites `APP_VERSION`
   to 3.0.0 before building and leaves it there; `--dry-run` does not restore it.
-
 - Produces `dist/SpaceFlex.exe` (onefile, windowed) from the tracked `SpaceFlex.spec`.
 - The build **requires `spaceflex.ico`**: both `release.py` and the spec exit with the
   missing path rather than silently building an unbranded exe.
