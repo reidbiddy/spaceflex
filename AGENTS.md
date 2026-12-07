@@ -55,7 +55,8 @@ python release.py 3.0.0         # explicit version
 - `gh` must be signed in (`gh auth status`); `release.py` finds `gh.exe` in
   `C:\Program Files\GitHub CLI` even when it is not on `PATH`.
 - Publish only when the user asks. A real release reaches every install: the app's
-  updater reads `releases/latest`, and the asset must be named `SpaceFlex.exe`.
+  updater reads `releases/latest` and takes the first `.exe` asset, so the release must
+  carry an `.exe` (`release.py` uploads `SpaceFlex.exe`).
 - **There is no CI publisher.** A tag-triggered GitHub Actions workflow was removed on
   purpose; do not reintroduce one without also removing `release.py`'s `gh release`
   upload, or two builds race for the same tag.

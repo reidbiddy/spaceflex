@@ -20,10 +20,12 @@ What `release.py` does, in order:
 
 1. Refuses to run unless HEAD is the repo's default branch (`main`) — before anything is
    written.
-2. Rewrites `APP_VERSION` in `spaceflex.py` and commits it as `Release <version>`.
-3. Pushes `main`, so the tag points at a commit that already carries the bump.
-4. Builds the exe with PyInstaller from `SpaceFlex.spec`; a missing `spaceflex.ico` or a
-   failed build stops here with nothing published.
+2. Rewrites `APP_VERSION` in `spaceflex.py`.
+3. Builds the exe with PyInstaller from `SpaceFlex.spec`. A missing `spaceflex.ico` or a
+   failed build stops here with nothing published — the rewrite stays in the working tree,
+   uncommitted, so fix the build and run again before committing anything by hand.
+4. Commits the bump as `Release <version>` and pushes `main`, so the tag points at a commit
+   that already carries it. A push git rejects stops the run before the tag is created.
 5. Creates `v<version>` with the exe attached, or uploads over an existing tag.
 
 `gh` must be signed in (`gh auth status`). `release.py` finds it in
@@ -40,7 +42,8 @@ Builds `dist/SpaceFlex.exe` at the current version and publishes nothing. Do not
 version with it: `python release.py 3.0.0 --dry-run` rewrites `APP_VERSION` to 3.0.0
 before building and does not put it back.
 
-Check the result (both must hold):
+Check the result in Git Bash (this is a POSIX heredoc; it does not run in cmd.exe). Both
+lines must hold:
 
 ```bash
 python - <<'PY'
