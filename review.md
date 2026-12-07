@@ -138,6 +138,16 @@ These items were the focus of the rewrite. Each is now addressed in code, so the
   deliberately wild `psutil.virtual_memory()` value that must not change the result;
   restoring the system-delta behaviour makes two of its five tests fail.
 
+- **The GPU preference registry write is covered by tests.** `test_gpu_pref_set.py` puts a
+  fake `winreg` with one HKCU key behind `gpu_pref_set` and uses a temp `.exe`, so no real
+  registry value is read or written. It pins that turning the preference on writes
+  `GpuPreference=2;` as a `REG_SZ` under the spelling Windows already stores for that path
+  (a differently-cased request must not add a second entry), that turning it off deletes
+  that same spelling, and that a write or delete Windows accepts but does not apply is
+  reported as failure by the read-back, as is a denied write or delete. Turning it on for
+  a path with no stored choice writes the absolute path, and turning it off when nothing
+  is stored reports success without deleting anything.
+
 ## Open findings
 
 None. Everything the earlier passes reported is either fixed in code (see above) or listed
