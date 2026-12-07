@@ -98,7 +98,7 @@ class PartialRestoreTest(JournalBase):
 class RestoreCancelTest(JournalBase):
     def test_a_superseded_boost_applies_nothing(self):
         self.app._boost_gen = 3                     # RESTORE already bumped past this boost
-        self.app._boost(2, True, True, set(), None, None, None)
+        self.app._boost(2, True, True, set(), None, None, None, tries=45)
         self.assertEqual(self.changes, [])
         self.assertEqual(self.app.notes, [])
         self.assertEqual(self.app.bench, [])
@@ -109,7 +109,7 @@ class RestoreCancelTest(JournalBase):
 
         with mock.patch.object(sf.time, "sleep", sleep):
             self.app._boost(self.app._boost_gen, True, True, set(), r"C:\game.exe",
-                            None, None)
+                            None, None, tries=45)
 
         self.assertEqual(self.changes, ["plan", ("game_mode", True)])
         # the applied tweaks stay applied, but the cancelled boost reports nothing and the
@@ -136,7 +136,7 @@ class RestoreCancelTest(JournalBase):
 
         # a boost that was already in flight keeps its old generation and must not re-apply
         self.changes.clear()
-        self.app._boost(in_flight, True, True, set(), None, None, None)
+        self.app._boost(in_flight, True, True, set(), None, None, None, tries=45)
         self.assertEqual(self.changes, [])
 
     def test_restore_with_nothing_to_undo_only_reports(self):
