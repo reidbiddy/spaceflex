@@ -3,8 +3,8 @@
 Three features, ranked by value-to-risk, mapped to the functions they touch. Written for a
 builder agent working in this checkout.
 
-Baseline: `APP_VERSION` is **2.9.5** in `spaceflex.py` when this was written (AGENTS.md still
-says 2.9.4 — trust the source). All line numbers drift; the function names are the contract.
+Baseline: `APP_VERSION` is **2.9.5** in `spaceflex.py`, and AGENTS.md agrees. All line
+numbers drift; the function names are the contract.
 
 ## Build order
 
@@ -19,16 +19,16 @@ confirmed, honest numbers. Never run `psutil.process_iter`, `subprocess`, `power
 
 ## Status
 
-- **Idea 1 — per-app GPU preference: IMPLEMENTED in the working tree**, not released.
+- **Idea 1 — per-app GPU preference: IMPLEMENTED on `main`**, not released.
   Helpers `gpu_pref_target()` / `gpu_pref_is_high()` / `gpu_pref_set()` / `_gpu_prefs()` next to
   `gpu_name()`; `set_profile_gpu()` / `_gpu_pref_worker()` / `_gpu_pref_done()` in `App`;
   profile key `"gpu"`; re-asserted in `_boost()` at launch.
-- **Idea 2 — persisted undo journal: IMPLEMENTED in the working tree**, not released. Module:
+- **Idea 2 — persisted undo journal: IMPLEMENTED on `main`**, not released. Module:
   `load_journal()` / `save_journal()` (atomic) / `journal_add()` / `journal_items_done()`;
   `App`: `check_pending_undo()` → `background_scan("undo")` → `_pending_undo_done()`,
   `undo_last_session()`, `undo_badge()`, bottom-bar `undo_lbl`. `start_boost()` writes the record
   before the worker starts; `_restore_worker()` settles it per restored kind.
-- **Idea 3 — self-firing profiles: IMPLEMENTED in the working tree**, not released. Per-profile
+- **Idea 3 — self-firing profiles: IMPLEMENTED on `main`**, not released. Per-profile
   `"auto"` plus a `WATCH FOR GAMES` master switch at `settings["profiles"]["watch"]`;
   `App.watch_games()` polls image names on one daemon thread, `_poll_names()` reads an exe only for
   names that matched, and `_watch_poll()` decides on the Tk thread: two consecutive sightings, one

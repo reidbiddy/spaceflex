@@ -1,6 +1,6 @@
 # SpaceFlex — agent instructions
 
-Single-file CustomTkinter PC optimizer. All code lives in `spaceflex.py` (~3,000 lines);
+Single-file CustomTkinter PC optimizer. All code lives in `spaceflex.py` (~4,200 lines);
 `release.py` builds and publishes it.
 
 ## One repo, one working copy
@@ -10,7 +10,7 @@ Single-file CustomTkinter PC optimizer. All code lives in `spaceflex.py` (~3,000
   histories; pull before you start and push what you commit. If two folders exist,
   `git status` in both and reconcile before touching code — divergent clones have
   already caused "which build am I running" confusion here.
-- Version lives in `APP_VERSION` in `spaceflex.py`. Current release: 2.9.4.
+- Version lives in `APP_VERSION` in `spaceflex.py`. Current release: 2.9.5.
 
 ## `C:\Users\retro\Downloads\spaceflex` is a junction, not a copy
 
@@ -32,6 +32,9 @@ checkout.
 ```
 python release.py --dry-run     # build only: no bump, no publish
 ```
+
+- Use the no-version form. `python release.py 3.0.0 --dry-run` rewrites `APP_VERSION`
+  to 3.0.0 before building and leaves it there; `--dry-run` does not restore it.
 
 - Produces `dist/SpaceFlex.exe` (onefile, windowed) from the tracked `SpaceFlex.spec`.
 - The build **requires `spaceflex.ico`**: both `release.py` and the spec exit with the

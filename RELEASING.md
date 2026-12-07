@@ -1,56 +1,82 @@
 # Releasing SpaceFlex
 
-Already set up: the repo is `reidbiddy/spaceflex`, `UPDATE_CONFIG["github_repo"]`
-points at it, and `.github/workflows/release.yml` publishes the exe.
+`release.py` is the only release path. It bumps `APP_VERSION` in `spaceflex.py`, builds
+`dist/SpaceFlex.exe` from the tracked `SpaceFlex.spec`, commits and pushes the bump to
+`main`, then publishes that exe as a GitHub release. **There is no CI publisher and no
+installer step**: `.github/workflows/` does not exist, nothing builds on a tag, and
+`release.py` never touches `installer.iss`.
 
-## Every update (one double-click)
+## Every release (one double-click)
 
-**Double-click `release.bat`.** It does everything:
+Double-click `release.bat`, or run it from a terminal:
 
-1. Bumps the patch version (`2.9.0` -> `2.9.1`) in `spaceflex.py` and `installer.iss`.
-   It only bumps when the current version is already tagged, so a version you
-   edited by hand ships as-is.
-2. Closes a running SpaceFlex copy (it would lock the build).
-3. Rebuilds `dist\SpaceFlex.exe`.
-4. Rebuilds `installer\SpaceFlex-Setup-<version>.exe`.
-5. Commits, tags `v<version>`, and pushes to GitHub.
+```bat
+release.bat            :: bump the patch version, build, commit, push, publish
+release.bat 3.0.0      :: ship that exact version instead of bumping
+```
 
-GitHub Actions then builds the release exe and attaches it (~2 minutes). Any older
-installed copy shows `UPDATE <version> - CLICK TO INSTALL` in its status bar, and
-one click replaces and restarts it.
+`release.bat` is a wrapper: it puts `gh.exe` on PATH and calls `python release.py %*`.
+What `release.py` does, in order:
 
-The tag is what triggers the release. If `release.bat` says it pushed but no release
-appears, check the **Actions** tab on GitHub for a failed run.
+1. Refuses to run unless HEAD is the repo's default branch (`main`) — before anything is
+   written.
+2. Rewrites `APP_VERSION` in `spaceflex.py` and commits it as `Release <version>`.
+3. Pushes `main`, so the tag points at a commit that already carries the bump.
+4. Builds the exe with PyInstaller from `SpaceFlex.spec`; a missing `spaceflex.ico` or a
+   failed build stops here with nothing published.
+5. Creates `v<version>` with the exe attached, or uploads over an existing tag.
+
+`gh` must be signed in (`gh auth status`). `release.py` finds it in
+`C:\Program Files\GitHub CLI` even when it is not on `PATH`. Unknown arguments are refused
+with the usage lines, so a typo cannot start a release.
+
+## Checking a build without releasing
+
+```bat
+python release.py --dry-run
+```
+
+Builds `dist/SpaceFlex.exe` at the current version and publishes nothing. Do not pass a
+version with it: `python release.py 3.0.0 --dry-run` rewrites `APP_VERSION` to 3.0.0
+before building and does not put it back.
+
+Check the result (both must hold):
+
+```bash
+python - <<'PY'
+import pefile
+from PyInstaller.archive.readers import CArchiveReader
+pe = pefile.PE("dist/SpaceFlex.exe")
+types = {getattr(e, "id", None): e for e in pe.DIRECTORY_ENTRY_RESOURCE.entries}
+print("RT_ICON entries:", len(types[3].directory.entries) if 3 in types else 0)
+print("spaceflex.ico bundled:", "spaceflex.ico" in CArchiveReader("dist/SpaceFlex.exe").toc)
+PY
+```
+
+Expected: `RT_ICON entries: 7` and `spaceflex.ico bundled: True`.
+
+## What the updater expects
+
+The bottom bar reads `https://api.github.com/repos/reidbiddy/spaceflex/releases/latest`,
+takes the first `.exe` asset, verifies the SHA-256 GitHub publishes for it, downloads it to
+`%TEMP%`, and swaps the running exe through a batch file. So the release must carry an exe
+(`release.py` uploads `dist/SpaceFlex.exe`). Marking a release as prerelease keeps it away
+from the updater: `/releases/latest` skips prereleases and drafts.
 
 ## Local builds
 
-- `run.bat` — runs the current source. Code changes are live immediately, no build.
-- `build.bat` — rebuilds `dist\SpaceFlex.exe` and launches it (no version bump, no push).
-- `release.bat` — the full publish above.
+- `run.bat` — runs the current source; changes are live, no build.
+- `build.bat` — rebuilds `dist\SpaceFlex.exe` and launches it (no bump, no publish).
 - DEV TOOLS page: `run.bat --dev` or `build.bat --dev`.
 
-## Manual equivalent
+## The installer is optional and historical
 
-```bat
-python bump_version.py
-pyinstaller --noconfirm SpaceFlex.spec
-"C:\Program Files\Inno Setup 7\ISCC.exe" installer.iss
-git add -A
-git commit -m "SpaceFlex 2.9.1"
-git tag v2.9.1
-git push origin main
-git push origin v2.9.1
-```
-
-## Installer
-
-Installs per-user to `%LOCALAPPDATA%\Programs\SpaceFlex`, so it needs no admin rights
-and can update itself in place. Ship `installer\SpaceFlex-Setup-<version>.exe`.
+`installer.iss` is an Inno Setup 6 script for a per-user install
+(`%LOCALAPPDATA%\Programs\SpaceFlex`, no admin). It is compiled by hand in Inno Setup, its
+`AppVersion` is still 2.9.2, and `installer\` holds Setup files up to 2.9.2. It is not part
+of the release path; the updater replaces the portable exe in place.
 
 ## Notes
 
-- The updater only trusts builds from the configured repo and verifies the SHA-256
-  GitHub publishes for the asset.
 - Keep `LICENSE_CONFIG["dev_tools"] = False` in anything you sell.
-- Never delete an old release: older versions download that exact asset while updating.
-- Code signing is separate. An unsigned exe works, but SmartScreen warns until signed.
+- Code signing is separate: an unsigned exe works, but SmartScreen warns until it is signed.
