@@ -211,6 +211,43 @@ class LifecycleTest(CoordCase):
         with self.assertRaisesRegex(ac.CoordError, "is done"):
             ac.claim("a", "chat-2", now=1002)
 
+    def test_one_label_cannot_hold_two_workstreams(self):
+        self.write_board(make_task("a", ["release.py"]),
+                         make_task("b", ["test_release.py"]))
+        ac.claim("a", "chat-1", now=1000)
+        with self.assertRaisesRegex(ac.CoordError, "already holds 'a'"):
+            ac.claim("b", "chat-1", now=1000)
+        ac.release("a", "chat-1", now=1001)
+        found, _, _ = ac.claim("b", "chat-1", now=1002)
+        self.assertEqual(found["task"], "b")
+
+    def test_a_scope_refresh_cannot_adopt_a_new_dirty_file(self):
+        self.write_board(make_task("a", ["release.py"]))
+        ac.claim("a", "chat-1", now=1000)
+        self.write_board(make_task("a", ["release.py", "new.py"]))
+        with mock.patch.object(ac, "_dirty_paths", return_value={"new.py"}):
+            with self.assertRaisesRegex(ac.CoordError, "now includes uncommitted"):
+                ac.claim("a", "chat-1", now=1001)
+            found, _, _ = ac.claim("a", "chat-1", now=1002, allow_dirty=True)
+        self.assertIn("new.py", found["files"])
+
+    def test_next_resume_cannot_adopt_a_new_dirty_file(self):
+        self.write_board(make_task("a", ["release.py"]))
+        ac.next_assignment("chat-1", now=1000)
+        self.write_board(make_task("a", ["release.py", "new.py"]))
+        with mock.patch.object(ac, "_dirty_paths", return_value={"new.py"}):
+            with self.assertRaisesRegex(ac.CoordError, "now includes uncommitted"):
+                ac.next_assignment("chat-1", now=1001, resume=True)
+
+    def test_unknown_spaceflex_symbol_is_rejected(self):
+        self.write_board(make_task("a", ["release.py"]))
+        with self.assertRaisesRegex(ac.CoordError, "unknown spaceflex.py function"):
+            ac.add_task("typo", "Title", "Goal.", ["spaceflex.py"],
+                        ["pg_display_typo"], board_file=self.board)
+        self.write_board(make_task("typo", ["spaceflex.py"], ["pg_display_typo"]))
+        with self.assertRaisesRegex(ac.CoordError, "unknown spaceflex.py function"):
+            ac.load_board(self.board)
+
     def test_release_done_takes_the_board_lock_as_well(self):
         self.write_board(make_task("a", ["release.py"]))
         ac.claim("a", "chat-1", now=1000)

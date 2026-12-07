@@ -55,11 +55,14 @@ board and `.agent-claims.json` is the local ledger (ignored by git).
 - Long runs need `python agent_coord.py heartbeat <workstream> --agent <chat-label>`
   at least hourly; claims expire after 90 minutes without one, so a dead chat cannot
   block a workstream.
-- Edit only the files and functions listed in your claim. `spaceflex.py` is the one file
-  two chats may share, and only when both claims name different functions; every other
-  file is exclusive. In `spaceflex.py` use targeted replacements only, never a whole-file
-  rewrite, because another chat may hold different functions in it. If a change needs
-  something outside the scope, stop and release instead of widening it.
+- Edit only the files and functions listed in your claim. A chat holds one claim at a
+  time; release it before taking another. `spaceflex.py` is the one file two chats may
+  share, and only when both claims name different functions; every other file is
+  exclusive. In `spaceflex.py` use targeted replacements only, never a whole-file rewrite,
+  because another chat may hold different functions in it. A workstream that creates new
+  `spaceflex.py` functions declares no functions and owns the whole file, so it runs
+  alone. If a change needs something outside the scope, stop and release instead of
+  widening it.
 - Before claiming, run `git status --short`: files already modified without a claim are
   another chat's live work. Pick a different workstream rather than editing around them.
 - Finish with `python agent_coord.py release <workstream> --agent <chat-label> --done`.

@@ -177,6 +177,33 @@ def _symbols(raw):
     return out
 
 
+_FUNCTIONS = None
+
+
+def _spaceflex_functions():
+    """Every function/method name in spaceflex.py, for validating owned symbols."""
+    global _FUNCTIONS
+    if _FUNCTIONS is None:
+        try:
+            source = (ROOT / ENTRY_FILE).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise CoordError(f"cannot read {ROOT / ENTRY_FILE} to validate symbols: {exc}") from exc
+        _FUNCTIONS = set(re.findall(r"(?m)^\s*def (\w+)\(", source))
+    return _FUNCTIONS
+
+
+def _validate_task_symbols(task):
+    owns_entry = any(name.casefold() == ENTRY_FILE.casefold() for name in task["files"])
+    if not owns_entry or not task["symbols"]:
+        return
+    missing = [name for name in task["symbols"] if name not in _spaceflex_functions()]
+    if missing:
+        raise CoordError(
+            f"task '{task['id']}' names unknown spaceflex.py function(s) "
+            f"{', '.join(missing)}; if the work adds new functions, declare no symbols "
+            f"to own the whole file instead")
+
+
 def _agent_name(agent):
     text = str(agent or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,79}", text):
@@ -216,7 +243,7 @@ def load_board(path=None):
         if not isinstance(verify, list) or any(not isinstance(v, str) or not v.strip()
                                                for v in verify):
             raise CoordError(f"{path}: task '{task_id}' has a bad 'verify' list")
-        clean.append({
+        task = {
             "id": task_id,
             "title": title,
             "goal": goal,
@@ -224,7 +251,9 @@ def load_board(path=None):
             "symbols": _symbols(entry.get("symbols")),
             "verify": [v.strip() for v in verify],
             "status": status,
-        })
+        }
+        _validate_task_symbols(task)
+        clean.append(task)
     return {"version": 1, "tasks": clean}
 
 
@@ -298,6 +327,13 @@ def _dirty_overlap(task, dirty):
     return sorted(name for name in task["files"] if name.casefold() in dirty)
 
 
+def _newly_dirty(existing, task, board):
+    """Dirty files a refresh would add to an existing claim (its old files are its own)."""
+    old = {name.casefold() for name in existing["files"]}
+    added = [name for name in task["files"] if name.casefold() not in old]
+    return _dirty_overlap({"files": added}, _dirty_paths(board.parent))
+
+
 def conflict_reason(first, second):
     """Why these two claims cannot run together, or None when their scopes are disjoint."""
     if first["task"] == second["task"]:
@@ -350,8 +386,19 @@ def claim(task_id, agent, board_file=None, ledger_file=None, now=None, allow_dir
         claims = _live(ledger_data["claims"], now, ttl)
         effective = {c["claim"]: _effective(c, board_data) for c in claims}
         existing = next((c for c in claims if c["task"] == task_id), None)
+        other_mine = next((c for c in claims
+                           if c["agent"] == agent and c["task"] != task_id), None)
+        if other_mine:
+            raise CoordError(f"{agent} already holds '{other_mine['task']}'; release it "
+                             f"before claiming another workstream")
         if existing and existing["agent"] == agent:
             if existing["files"] != task["files"] or existing["symbols"] != task["symbols"]:
+                if not allow_dirty:
+                    dirty = _newly_dirty(existing, task, board)
+                    if dirty:
+                        raise CoordError(f"'{task_id}' now includes uncommitted file(s) "
+                                         f"{', '.join(dirty)}; use --allow-dirty only if "
+                                         f"those changes are yours")
                 candidate = {**existing, "files": task["files"],
                              "symbols": task["symbols"]}
                 for other in claims:
@@ -488,6 +535,12 @@ def next_assignment(agent, board_file=None, ledger_file=None, now=None,
                 raise CoordError(f"your claim on '{task['id']}' is {task['status']}; "
                                  f"release it before starting another workstream")
             if found["files"] != task["files"] or found["symbols"] != task["symbols"]:
+                if not allow_dirty:
+                    dirty = _newly_dirty(found, task, board)
+                    if dirty:
+                        raise CoordError(f"'{task['id']}' now includes uncommitted file(s) "
+                                         f"{', '.join(dirty)}; use --allow-dirty only if "
+                                         f"those changes are yours")
                 candidate = {**found, "files": task["files"], "symbols": task["symbols"]}
                 for other in effective:
                     if other["claim"] == found["claim"]:
@@ -555,6 +608,7 @@ def add_task(task_id, title, goal, files, symbols=(), verify=(), board_file=None
         "verify": [str(cmd).strip() for cmd in verify if str(cmd).strip()],
         "status": "open",
     }
+    _validate_task_symbols(task)
     with _locked(board):
         board_data = load_board(board)
         if any(existing["id"] == task_id for existing in board_data["tasks"]):
