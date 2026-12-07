@@ -1,10 +1,9 @@
 # Releasing SpaceFlex
 
-`release.py` is the only release path. It bumps `APP_VERSION` in `spaceflex.py`, builds
-`dist/SpaceFlex.exe` from the tracked `SpaceFlex.spec`, commits and pushes the bump to
-`main`, then publishes that exe as a GitHub release. **There is no CI publisher and no
-installer step**: `.github/workflows/` does not exist, nothing builds on a tag, and
-`release.py` never touches `installer.iss`.
+`release.py` is the only release path, and the numbered steps below are the whole release
+in the order it runs them. **There is no CI publisher and no installer step**:
+`.github/workflows/` does not exist, nothing builds on a tag, and `release.py` never
+touches `installer.iss`.
 
 ## Every release (one double-click)
 
