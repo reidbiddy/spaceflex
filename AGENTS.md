@@ -31,30 +31,33 @@ checkout.
 
 ## Parallel chats: use Freebuff's worktrees, not a claim ledger
 
-Freebuff Desktop already isolates concurrent chats when this git-root project is opened
-in **Worktree** mode: each tab gets its own checkout and branch, so two agents cannot edit
-the same file at the same time. That is the collision boundary; it is enforced by the app,
-not by a file in the repo.
+Freebuff Desktop scopes each concurrent chat to its own git worktree when this git-root
+project is opened in **Worktree** mode: each tab gets its own checkout and branch, so two
+agents do not edit the same file at once. That is a working-directory scope, not an OS
+sandbox: a shell command can still reach another path.
 
-A custom claim ledger was tried here and removed. It was advisory, and the built-in
-Mission/AUTO-RUN judge has no project hook: it chooses the next prompt from the chat's
-transcript and the names of tools it called, not from files in the repo. A script cannot
-be wired into that judge from this checkout.
+A custom claim ledger was tried here and removed. The built-in Mission/AUTO-RUN judge
+cannot be deterministically wired to a repo script from this checkout: it chooses the next
+prompt from the chat's transcript and the names of tools it called, not from repo files.
+The project skill at `.agents/skills/parallel-worktree/SKILL.md` is the soft lever; Mission
+may load it, but nothing forces the judge to.
 
-- One tab = one task. Give every tab a distinct goal and files. The judge continues that
-  tab's own transcript; it does not read a shared queue. Two tabs with the same goal can
-  still duplicate work (and later conflict), so do not paste one generic prompt into two
-  chats.
+- One tab = one task. Give every tab a distinct goal and files. Worktrees prevent file
+  overwrites; they do not prevent two tabs doing the same task, and they do not prevent a
+  semantic merge conflict in the same function. Review before merging.
 - Every parallel chat must run in **Worktree** mode, not **Local**. Local is the single
   shared checkout: two local chats overwrite each other. If the runtime selector is not
   visible or the folder is not a Git root, fix that before starting the second chat.
-- Keep the main checkout clean. Worktree chats commit on their branches; merge or open a
-  PR after review. Run releases from the main checkout only, after those merges.
-- A single chat may use Local when no other chat is touching this checkout. Before
-  editing, run `git status --short`; uncommitted files you did not make belong to another
-  workspace, so stop rather than edit around them.
-- Merge conflicts are the only remaining collision. Resolve them in Git; never overwrite
-  or delete another worktree's files.
+- Check before editing: `git rev-parse --path-format=absolute --git-dir` and
+  `git rev-parse --path-format=absolute --git-common-dir`. Equal paths mean the main
+  checkout; stop if another chat may be active.
+- Keep the main checkout clean for integration. Worktree chats commit on their branches;
+  merge or open a PR after review. Run releases from main only after those merges.
+- A single chat may use Local only when the user confirms no other chat is touching this
+  checkout. Run `git status --short` first; uncommitted files you did not make belong to
+  another workspace, so stop rather than edit around them.
+- Never overwrite or delete another worktree's files or the Downloads junction. Resolve
+  merge conflicts in Git.
 
 ## Build
 

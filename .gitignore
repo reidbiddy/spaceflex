@@ -10,7 +10,6 @@ __pycache__/
 .env
 *.log
 
-
 # Freebuff scratch
 .freebuff/
 .cloud-attachments/
