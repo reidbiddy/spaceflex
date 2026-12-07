@@ -58,7 +58,8 @@ Expected: `RT_ICON entries: 7` and `spaceflex.ico bundled: True`.
 ## What the updater expects
 
 The bottom bar reads `https://api.github.com/repos/reidbiddy/spaceflex/releases/latest`,
-takes the first `.exe` asset, verifies the SHA-256 GitHub publishes for it, downloads it to
+takes the first `.exe` asset, verifies the SHA-256 GitHub publishes for it when the API
+supplies one, downloads it to
 `%TEMP%`, and swaps the running exe through a batch file. So the release must carry an exe
 (`release.py` uploads `dist/SpaceFlex.exe`). Marking a release as prerelease keeps it away
 from the updater: `/releases/latest` skips prereleases and drafts.
