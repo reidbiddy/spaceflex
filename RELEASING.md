@@ -1,9 +1,9 @@
 # Releasing SpaceFlex
 
-`release.py` is the only release path, and the numbered steps below are the whole release
-in the order it runs them. **There is no CI publisher and no installer step**:
-`.github/workflows/` does not exist, nothing builds on a tag, and `release.py` never
-touches `installer.iss`.
+`release.py` is the only release path and the only thing that writes `APP_VERSION`; the
+numbered steps below are the whole release, in the order it runs them. **There is no CI
+publisher and no installer build**: `.github/workflows/` does not exist, nothing builds on
+a tag, and the only artifact is the portable onefile `dist/SpaceFlex.exe`.
 
 ## Every release (one double-click)
 
@@ -20,7 +20,8 @@ What `release.py` does, in order:
 1. Stops before writing anything unless this is a git checkout on the default branch
    (`main`). It asks origin which branch that is, so an unset or stale `origin/HEAD` is
    refused (`git remote set-head origin -a`) instead of tagged.
-2. Rewrites `APP_VERSION` in `spaceflex.py`.
+2. Rewrites `APP_VERSION` in `spaceflex.py` — the only version string in the repo, so
+   there is nothing else to bump.
 3. Builds the exe with PyInstaller from `SpaceFlex.spec`. A missing `spaceflex.ico` or a
    failed build stops here with nothing published — the rewrite stays in the working tree,
    uncommitted, so fix the build and run again before committing anything by hand.
@@ -74,13 +75,10 @@ and drafts.
 - `build.bat` — rebuilds `dist\SpaceFlex.exe` and launches it (no bump, no publish).
 - DEV TOOLS page: `run.bat --dev` or `build.bat --dev`.
 
-## The installer is optional and historical
-
-`installer.iss` is a hand-compiled Inno Setup 6 script (per-user, no admin); its
-`AppVersion` is still 2.9.2 and `installer\` stops there. It is not part of the release
-path — the updater replaces the portable exe in place.
-
 ## Notes
 
 - Keep `LICENSE_CONFIG["dev_tools"] = False` in anything you sell.
 - Code signing is separate: an unsigned exe works, but SmartScreen warns until it is signed.
+- There is no installer: the Inno Setup script and its `installer\` Setup output were
+  removed. Distribution is the portable `.exe`, and the updater replaces it in place;
+  `git log -- installer.iss` finds the old script if a Setup is ever wanted again.
