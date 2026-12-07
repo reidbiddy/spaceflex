@@ -22,16 +22,18 @@ design, and a substituted update cannot install silently.
   license).
 - `load_license()` / `save_license()`: the record is HMAC-SHA256 signed over key, email,
   valid, `validated_at` and a schema version. Only an absent `sig` is legacy; a present but
-  non-string or non-matching signature is discarded. A non-numeric, ancient or future
-  `validated_at` is zeroed and `valid` is forced False, so the recheck runs instead of being
-  skipped.
+  non-string, non-ASCII or non-matching signature is discarded without raising. A
+  non-numeric, ancient or future `validated_at` is zeroed and `valid` is forced False, so the
+  recheck runs instead of being skipped.
 - `compute_access()` trusts a signed record, or an unsigned record from an older build for
   `LEGACY_LICENSE_DAYS` (30) after its last validation, and never after
-  `LEGACY_LICENSE_UNTIL` (2027-06-30). `check_license()` rechecks a signed record after
+  `LEGACY_LICENSE_UNTIL` (2027-06-30), anchored to the latest time this PC has seen so a
+  wound-back clock cannot revive it. `check_license()` rechecks a signed record after
   `recheck_days` (7), verifies a legacy record at every launch until one succeeds, and keeps
   trusting the last good state while offline.
-- `clear_license()` deletes `license.json` and its `.bak`/`.tmp`/`.bad` siblings, so a
-  removed key cannot return from a backup after file corruption.
+- A key change deletes the previous record's backup, and `clear_license()` deletes
+  `license.json` plus its `.bak`/`.tmp`/`.bad` siblings, so a removed or replaced key cannot
+  return from a backup after file corruption.
 - Trial anchors: HKCU `Software\SpaceFlex` (`start`, `seen`) and `settings.json`
   `first_run`. Deleting both restarts the trial - a documented floor, because there is no
   server to ask.
@@ -44,8 +46,9 @@ design, and a substituted update cannot install silently.
 ## Attack ladder, cheapest first
 
 1. **Edit `license.json`.** Outside the migration window the record is signed over its
-   fields, a present but non-matching signature (including a number or null) is dropped, and
-   a forged future `validated_at` is zeroed and forced to recheck. During the migration
+   fields, a present but non-matching signature (including a number, null or a non-ASCII
+   string) is dropped, and a forged future `validated_at` is zeroed and forced to recheck.
+   During the migration
    window an unsigned record with a fresh timestamp is still trusted - that is the price of
    not locking buyers out - and it ends at `LEGACY_LICENSE_UNTIL`. A patcher who unpacks the
    exe and recomputes the HMAC with the embedded key still wins; that is the next cost tier.

@@ -5,18 +5,11 @@ coordinator promotes an item to a task, assigns one owner, and removes it when s
 
 ## Shipped
 
-- **Security P1 - signed license record (2026-12-07).** `load_license()` / `save_license()`
-  HMAC-sign key, email, valid, `validated_at` and a schema version. Only an absent `sig` is
-  legacy; a present non-string or non-matching signature is dropped, and a non-numeric,
-  ancient or future timestamp is zeroed with `valid` forced False. Unsigned records from
-  older builds keep working for 30 days after their last validation and never after
-  `LEGACY_LICENSE_UNTIL` (2027-06-30), while `check_license()` tries one online verify, then
-  rewrites the record signed. `clear_license()` removes the live file and its
-  `.bak`/`.tmp`/`.bad` siblings so a removed key cannot resurrect. `test_license_gate.py`
-  (21 tests) pins the forged record, signature tampering, migration cutoff, removal,
-  offline and clock-skew cases. Residual: during the migration window an unsigned record
-  with a fresh timestamp is still trusted; the HMAC key ships in the exe, so a source-aware
-  attacker can forge; the record is still not machine-bound, so key sharing is unchanged.
+- **Security P1 - signed license record (2026-12-07).** Current shape is documented in
+  `security.md`; `test_license_gate.py` has 27 tests covering the forged record, signature
+  and timestamp tampering, migration cutoff and clock rollback, key replacement/removal,
+  offline and skew. Residual: unsigned records are still trusted until 2027-06-30, the HMAC
+  key ships in the exe, and the record is not machine-bound, so key sharing is unchanged.
 
 ## Security
 

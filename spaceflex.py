@@ -583,7 +583,7 @@ def _load_json(path, expected, default):
             return data
     except FileNotFoundError:
         return default
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         pass
     _quarantine(path)
     try:
@@ -591,7 +591,7 @@ def _load_json(path, expected, default):
             backup = json.load(f)
         if isinstance(backup, expected):
             return backup
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         pass
     return default
 
@@ -1520,7 +1520,8 @@ LICENSE_CONFIG = {
 # The signature key is embedded in every build, so it is not a secret from someone who
 # unpacks the exe: it stops a hand edit, not a determined patcher. The record is deliberately
 # not bound to a machine, so copying license.json between PCs keeps working; seat limits are
-# a separate product decision.
+# a separate product decision. Rotating the key or bumping the record version invalidates
+# every signed record; do either only with a migration plan.
 LICENSE_SIG_KEY = b"sf-license-v1-4f1c9a7e2b8d6350"
 LICENSE_RECORD_VERSION = 1
 LEGACY_LICENSE_DAYS = 30       # an unsigned record from an older build verifies within this
@@ -1688,7 +1689,13 @@ def load_license():
     data["validated_at"] = int(stamp) if stamp_ok else 0
     has_sig = "sig" in data
     sig = data.pop("sig", None)
-    signed = has_sig and isinstance(sig, str) and hmac.compare_digest(sig, _license_sig(data))
+    signed = False
+    if has_sig and isinstance(sig, str):
+        try:
+            signed = hmac.compare_digest(sig.encode("utf-8"),
+                                         _license_sig(data).encode("ascii"))
+        except (UnicodeError, TypeError):
+            signed = False
     if has_sig and not signed:
         return {}           # tampered: a present signature must be a matching string
     now = int(time.time())
@@ -1711,10 +1718,22 @@ def save_license(data):
     """
     payload = _license_payload(data)
     payload["sig"] = _license_sig(payload)
+    previous_key = ""
+    try:
+        with open(LICENSE_FILE, encoding="utf-8") as f:
+            previous_key = str((json.load(f) or {}).get("key") or "")
+    except Exception:
+        previous_key = ""
     try:
         _write_json(LICENSE_FILE, payload, dict)
     except OSError:
-        pass
+        return
+    if previous_key and previous_key != payload["key"]:
+        # a key change must not leave the old key recoverable from the backup
+        try:
+            os.remove(LICENSE_FILE + ".bak")
+        except OSError:
+            pass
 
 
 def _mark_license_signed(data):
@@ -1731,12 +1750,13 @@ def clear_license():
             pass
 
 
-def license_trusted(data):
+def license_trusted(data, now=None):
     """Whether a loaded record may grant premium right now.
 
     A signed record is trusted until the normal recheck says otherwise. An unsigned record
-    from an older build is trusted for LEGACY_LICENSE_DAYS after its last validation, while
-    check_license() tries to replace it with a signed one.
+    from an older build is trusted for LEGACY_LICENSE_DAYS after its last validation, and
+    never after LEGACY_LICENSE_UNTIL, while check_license() tries to replace it signed.
+    Callers pass max(time.time(), trial_seen) so a wound-back clock cannot revive the window.
     """
     if not isinstance(data, dict) or not data.get("valid"):
         return False
@@ -1744,7 +1764,7 @@ def license_trusted(data):
         return True
     if not data.get("_legacy"):
         return False
-    now = time.time()
+    now = time.time() if now is None else now
     if now > LEGACY_LICENSE_UNTIL:
         return False
     stamp = data.get("validated_at") or 0
@@ -3568,7 +3588,7 @@ class App(ctk.CTk):
             return "dev"
         key = str(self.lic.get("key") or "")
         test_blocked = key.upper().startswith("TEST-") and not devtools_enabled()
-        if key and license_trusted(self.lic) and not test_blocked:
+        if key and license_trusted(self.lic, max(time.time(), self.trial_seen)) and not test_blocked:
             return "licensed"
         return "trial" if self.trial_days_left() > 0 else "expired"
 
@@ -3668,6 +3688,8 @@ class App(ctk.CTk):
             badge, color = "TRIAL", TEXT
             desc = (f"{self.trial_days_left()} DAYS LEFT IN YOUR FREE TRIAL. "
                     "EVERY PAGE IS UNLOCKED UNTIL IT ENDS.")
+            if self.lic.get("key") and self.lic.get("_legacy"):
+                desc += "   CONNECT ONCE TO VERIFY THIS LICENSE."
         else:
             badge, color = "TRIAL ENDED", ALERT
             desc = ("THE FREE TRIAL HAS ENDED. OVERVIEW, NETWORK, CLEANER AND STARTUP STAY FREE - "
