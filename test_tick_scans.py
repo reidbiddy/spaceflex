@@ -8,6 +8,7 @@ driven on a fake app with threading.Thread stubbed out, so no window opens and n
 read from the machine.
 """
 import collections
+import inspect
 import types
 import unittest
 
@@ -60,6 +61,7 @@ class TickApp:
     def __init__(self):
         self.access = "full"
         self._scan_gen, self._scan_busy = {}, {}
+        self._cpu_times = CpuTimes(100.0, 100.0, 800.0, 0.0, 0.0)   # as App.__init__ primes it
         self._closing = False
         self.gauge = {"CPU": (FakeWidget(), FakeWidget(), FakeWidget()),
                       "MEMORY": (FakeWidget(), FakeWidget(), FakeWidget()),
@@ -163,16 +165,25 @@ class TickScanTest(unittest.TestCase):
         self.assertEqual(sf.cpu_busy_percent(prev, now), 0.0)
 
     def test_the_cpu_work_measures_between_ticks(self):
-        samples = [CpuTimes(100.0, 100.0, 800.0, 0.0, 0.0),
-                   CpuTimes(120.0, 120.0, 960.0, 0.0, 0.0)]   # +40 busy, +160 idle
+        samples = [CpuTimes(200.0, 200.0, 1000.0, 0.0, 0.0),   # vs the baseline: 50% busy
+                   CpuTimes(220.0, 220.0, 1160.0, 0.0, 0.0)]   # vs that sample: 20% busy
         real = sf.psutil.cpu_times
         sf.psutil.cpu_times = lambda: samples.pop(0)
         try:
-            self.assertIsNone(self.app._tick_cpu_work(), "no previous sample to measure from")
-            self.assertEqual(self.app._tick_cpu_work(), 20.0)
+            self.assertEqual(self.app._tick_cpu_work(), 50.0)
+            self.assertEqual(self.app._tick_cpu_work(), 20.0,
+                             "the window must be the last tick, not everything since launch")
         finally:
             sf.psutil.cpu_times = real
         self.assertEqual(samples, [], "each tick must take exactly one sample")
+
+    def test_app_construction_primes_the_cpu_baseline(self):
+        # without the baseline the first sample has nothing to measure from and the gauge
+        # sits at 0% for an extra tick after every launch. App() cannot be built in a headless
+        # test, so this pins the line that primes it.
+        src = inspect.getsource(sf.App.__init__)
+        self.assertIn("self._cpu_times = psutil.cpu_times()", src,
+                      "App.__init__ must prime the CPU baseline before the first tick")
 
     def test_the_readout_paints_what_the_background_sample_stored(self):
         self.app._last_cpu = 37.0

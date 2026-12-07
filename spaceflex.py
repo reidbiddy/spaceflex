@@ -2259,8 +2259,8 @@ class App(ctk.CTk):
         # one sample per tick, measured against the previous one, so the window is the
         # whole TICK_MS tick rather than a fixed one second
         now = psutil.cpu_times()
-        prev, self._cpu_times = getattr(self, "_cpu_times", None), now
-        return None if prev is None else cpu_busy_percent(prev, now)
+        prev, self._cpu_times = self._cpu_times, now
+        return cpu_busy_percent(prev, now)
 
     def _tick_cpu_done(self, cpu):
         if cpu is not None:
