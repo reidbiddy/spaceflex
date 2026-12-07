@@ -24,6 +24,9 @@ These items were the focus of the rewrite. Each is now addressed in code, so the
   and the offer are gone while an older pending record stays on the books. A click whose
   Game Mode restore fails is pinned too: the status names both halves, only the restored
   item leaves the record, and the offer returns as `UNDO INCOMPLETE - CLICK TO RETRY`.
+  A plan-only record is clicked with Game Mode fenced off: it must make exactly one
+  `powercfg /setactive` call, and that call happens with `RESTORING...` already set and the
+  click counted in flight (`_boost_active` 1, back to 0 afterwards).
   Clicking with nothing offered is a no-op. The shared harness now lives in
   `test_support.py` - one owner for both test modules - and points `CONFIG_DIR`,
   `journal.json`, `profiles.json`, `spaceflex.log` and `settings.json` at its temp dir,

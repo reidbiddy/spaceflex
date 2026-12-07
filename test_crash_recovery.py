@@ -7,6 +7,7 @@ temp dir, so no window is created and no power plan or registry value is read or
 import json
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import spaceflex as sf
@@ -146,6 +147,31 @@ class UndoOfferClickTest(JournalBase):
         self.assertIsNone(self.app.badges[-1])
         # only the clicked record is gone; the older pending session is still on the books
         self.assertEqual([e["id"] for e in self.journal()], [older])
+
+    def test_plan_only_click_touches_only_the_plan_and_is_counted_in_flight(self):
+        entry_id = sf.journal_add([{"kind": "power_plan", "was": GUID_BALANCED}])
+        with mock.patch.object(sf, "active_power_plan",
+                               lambda: (GUID_HIGH, "High performance")):
+            self.offer_from_live_state()
+        self.assertEqual(self.app.undo_entry["id"], entry_id)
+        seen, gm_calls = [], []
+
+        def powercfg(*args):
+            seen.append((args, self.app.undo_lbl.text, self.app._boost_active))
+            return SimpleNamespace(returncode=0)
+
+        with mock.patch.object(sf, "powercfg", powercfg), \
+                mock.patch.object(sf, "set_windows_game_mode",
+                                 lambda v: gm_calls.append(v) or True):
+            self.app.undo_last_session()
+
+        # one plan write, with the feedback already up and the click counted in flight
+        self.assertEqual(seen, [(('/setactive', GUID_BALANCED), "RESTORING...", 1)])
+        self.assertEqual(gm_calls, [])                  # nothing to put back for Game Mode
+        self.assertEqual(self.app.notes[-1], "RESTORED POWER PLAN")
+        self.assertEqual(self.app._boost_active, 0)      # released when the click finishes
+        self.assertEqual(self.journal(), [])
+        self.assertEqual(self.app.undo_lbl.text, "")
 
     def test_click_sets_game_mode_back_on_when_the_record_says_it_was_on(self):
         entry_id = sf.journal_add([{"kind": "game_mode", "was": True, "to": True}])
