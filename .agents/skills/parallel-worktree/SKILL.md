@@ -25,6 +25,9 @@ git worktree list
 - If they are the **same**, this is the shared main checkout. Stop before editing and ask
   the user to switch this chat to Worktree mode. The main checkout is integration-only;
   do not do task edits there.
+- A branch badge that says `main` is not proof of Worktree mode. In the shared checkout
+  that is the branch; a Worktree chat must show a linked entry in `git worktree list` on a
+  different branch.
 - Never use the Downloads junction as a chat folder.
 
 ## Declare one task
