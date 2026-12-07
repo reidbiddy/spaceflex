@@ -303,6 +303,26 @@ class LicenseGateTest(unittest.TestCase):
         sf.save_license({"key": "TEST-AAAA", "valid": True, "validated_at": NOW})
         self.assertNotEqual(LicenseApp(sf.load_license()).compute_access(), "licensed")
 
+    def test_the_dev_flag_is_ignored_in_a_licensed_build(self):
+        with mock.patch("sys.argv", ["spaceflex.py", "--dev"]):
+            self.assertFalse(sf.devtools_enabled(), "a sold build must not honor --dev")
+        sf.save_license({"key": "TEST-AAAA", "valid": True, "validated_at": NOW})
+        app = LicenseApp(sf.load_license())
+        with mock.patch("sys.argv", ["spaceflex.py", "--dev"]):
+            self.assertNotEqual(app.compute_access(), "licensed",
+                                "TEST- keys must not unlock a licensed build via --dev")
+
+    def test_the_dev_flag_still_works_before_product_config(self):
+        with mock.patch.dict(sf.LICENSE_CONFIG, {"product_id": "", "product_permalink": ""}), \
+                mock.patch("sys.argv", ["spaceflex.py", "--dev"]):
+            self.assertTrue(sf.devtools_enabled())
+
+    def test_explicit_dev_tools_still_enable_test_keys_in_a_test_build(self):
+        with mock.patch.dict(sf.LICENSE_CONFIG, {"dev_tools": True}):
+            self.assertTrue(sf.devtools_enabled())
+            sf.save_license({"key": "TEST-AAAA", "valid": True, "validated_at": NOW})
+            self.assertEqual(LicenseApp(sf.load_license()).compute_access(), "licensed")
+
     def test_clearing_a_license_removes_the_backup_so_it_cannot_resurrect(self):
         sf.save_license({"key": "KEY-1", "valid": True, "validated_at": NOW})
         sf.save_license({"key": "KEY-1", "valid": True, "validated_at": NOW + 1})

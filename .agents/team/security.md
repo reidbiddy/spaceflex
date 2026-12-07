@@ -37,9 +37,10 @@ design, and a substituted update cannot install silently.
 - Trial anchors: HKCU `Software\SpaceFlex` (`start`, `seen`) and `settings.json`
   `first_run`. Deleting both restarts the trial - a documented floor, because there is no
   server to ask.
-- DEV TOOLS: `--dev` or `dev_tools=True`. `verify_license()` accepts `TEST-` keys only in
-  dev mode, and `compute_access()` rejects them when dev tools are off. `--dev` must never
-  grant premium in a licensed build.
+- DEV TOOLS: `dev_tools=True`, or `--dev` only while the build has no product config.
+  `verify_license()` accepts `TEST-` keys only in dev mode, and `compute_access()` rejects
+  them when dev tools are off. A licensed build ignores `--dev`, so the flag cannot open
+  DEV TOOLS or unlock premium in anything sellable.
 - Updater: GitHub `releases/latest` -> first `.exe`, SHA-256 verified when the release API
   supplies a `digest`, swap through a `.bat` in `%TEMP%`, then relaunch.
 

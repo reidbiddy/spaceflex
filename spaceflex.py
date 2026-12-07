@@ -1606,6 +1606,11 @@ UPDATE_CONFIG = {
 
 
 def devtools_enabled():
+    # --dev is a developer-build switch, not a way into a sellable build. A build with a
+    # product config ignores the flag; otherwise `SpaceFlex.exe --dev` opens DEV TOOLS and
+    # TEST- keys unlock premium in a licensed build.
+    if license_enabled():
+        return bool(LICENSE_CONFIG.get("dev_tools"))
     return bool(LICENSE_CONFIG.get("dev_tools")) or "--dev" in sys.argv
 
 

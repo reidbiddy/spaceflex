@@ -5,6 +5,11 @@ coordinator promotes an item to a task, assigns one owner, and removes it when s
 
 ## Shipped
 
+- **Security: `--dev` is developer-only (2026-12-07).** `devtools_enabled()` now ignores
+  `--dev` when the build has a product config, so a licensed build cannot open DEV TOOLS
+  or accept TEST- keys from the command line. Test builds set `dev_tools=True` explicitly.
+  Three tests in `test_license_gate.py` (32 total) pin the behavior; the licensed-build
+  test fails against the old implementation.
 - **Security P1 - signed license record (2026-12-07).** Current shape is documented in
   `security.md`; `test_license_gate.py` has 29 tests covering the forged record, signature
   and timestamp tampering, migration cutoff and clock rollback, key replacement/removal,
