@@ -361,7 +361,7 @@ def cpu_busy_percent(prev, now):
     if total <= 0:
         return 0.0
     idle = delta.get("idle", 0.0) + delta.get("iowait", 0.0)
-    return round(max(0.0, total - idle) / total * 100.0, 1)
+    return round((total - idle) / total * 100.0, 1)
 
 
 def powercfg(*args):
@@ -1916,6 +1916,7 @@ class App(ctk.CTk):
         self.effect = ColorEffect()
         self._dj = self._sj = None
         self._scan_gen, self._scan_busy = {}, {}
+        self._cpu_times = psutil.cpu_times()   # baseline, so the first tick reports a real value
         self._tick_top = []
         self.after_img = None
         # self-firing profiles: the watcher thread reads only _watch, a plain snapshot, and

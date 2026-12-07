@@ -122,6 +122,18 @@ class TickScanTest(unittest.TestCase):
         self.assertEqual(self.app._scan_gen, {"cpu": 1, "top": 1})
         self.assertEqual(len(FakeThread.started), 2)
 
+    def test_tick_wires_each_kind_to_its_own_worker(self):
+        # the dispatch counts above would still pass if the CPU kind were handed the top
+        # walk, so pin the pairing too
+        calls = []
+        self.app.background_scan = lambda kind, work, done, **kw: calls.append(
+            (kind, work.__name__, done.__name__, kw))
+        self.app.tick()
+        self.assertEqual(calls, [
+            ("cpu", "_tick_cpu_work", "_tick_cpu_done", {}),
+            ("top", "top_consumers", "_show_top", {"skip_if_busy": True}),
+        ])
+
     def test_cpu_kind_never_skips_even_against_itself(self):
         self.app._scan_busy["cpu"] = True
         self.app.background_scan("cpu", lambda: 1.0, lambda _v: None)
