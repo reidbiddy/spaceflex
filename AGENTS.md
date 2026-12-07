@@ -3,13 +3,15 @@
 Single-file CustomTkinter PC optimizer. All code lives in `spaceflex.py` (~4,200 lines);
 `release.py` builds and publishes it.
 
-## One repo, one working copy
+## One repo, one main checkout, one worktree per chat
 
 - Source of truth: `https://github.com/reidbiddy/spaceflex`, default branch `main`.
-- Work in a single clone of that repo. Do not keep parallel copies or re-created
-  histories; pull before you start and push what you commit. If two folders exist,
-  `git status` in both and reconcile before touching code — divergent clones have
-  already caused "which build am I running" confusion here.
+- Keep the main checkout on `main` for integration and releases. Do not make ad-hoc
+  copies or cloned folders; Freebuff Desktop's Worktree runtime is the supported way to
+  run several chats against this repo.
+- A Freebuff worktree is a real Git checkout on its own branch. Treat it as a chat's
+  workspace, not a second source of truth: commit there and merge through Git. Never copy
+  files between worktrees, and never use the Downloads junction as a chat folder.
 - Version lives in `APP_VERSION` in `spaceflex.py`. Current release: 2.9.5.
 
 ## `C:\Users\retro\Downloads\spaceflex` is a junction, not a copy
@@ -27,50 +29,32 @@ target's contents intact. Prefer `cmd /c rmdir "C:\Users\retro\Downloads\spacefl
 with no trailing separator, and never delete *through* the junction to clean up the
 checkout.
 
-## Parallel agent chats: one claim per workstream
+## Parallel chats: use Freebuff's worktrees, not a claim ledger
 
-Several chats can work in this checkout at once. They must not pick the same workstream:
-two agents editing one function overwrite each other, and the tests then describe a state
-neither agent wrote. `agent_coord.py` is the arbiter; `agent_tasks.json` is the shared
-board and `.agent-claims.json` is the local ledger (ignored by git).
+Freebuff Desktop already isolates concurrent chats when this git-root project is opened
+in **Worktree** mode: each tab gets its own checkout and branch, so two agents cannot edit
+the same file at the same time. That is the collision boundary; it is enforced by the app,
+not by a file in the repo.
 
-- Start new work with `python agent_coord.py next --agent <chat-label>`. It atomically
-  claims one open workstream that does not overlap any live claim, and prints the exact
-  prompt to follow. An auto-prompt generator must call this per chat with a fresh label
-  (its chat id) and paste only the returned prompt; never send one generic prompt to two
-  chats. `next` refuses a label that already holds work unless you add `--resume` for the
-  same chat, so a reused label cannot hand two chats the same assignment.
-- If the request does not fit an area on the board, register it first with
-  `python agent_coord.py add <id> --title ... --goal ... --files a,b [--symbols ...]
-  [--verify ...]`, then claim it. `claim` prints the same full assignment prompt as
-  `next`, so a chat that knows its area takes `claim` instead of next's first queue item.
-  Do not squeeze a different area's files into a task. `add` is the only command that
-  writes the board without a claim; it appends one workstream and never edits source.
-- A workstream whose files already have uncommitted changes is refused (or skipped by
-  `next`): those edits may belong to another chat. `--allow-dirty` adopts them only when
-  the chat knows they are its own.
-- To resume work you already hold, run `python agent_coord.py claim <workstream> --agent
-  <chat-label>`. Before editing and before committing, run `python agent_coord.py check
-  <workstream> --agent <chat-label>`; a missing claim means stop, not force.
-- Long runs need `python agent_coord.py heartbeat <workstream> --agent <chat-label>`
-  at least hourly; claims expire after 90 minutes without one, so a dead chat cannot
-  block a workstream.
-- Edit only the files and functions listed in your claim. A chat holds one claim at a
-  time; release it before taking another. `spaceflex.py` is the one file two chats may
-  share, and only when both claims name different functions; every other file is
-  exclusive. In `spaceflex.py` use targeted replacements only, never a whole-file rewrite,
-  because another chat may hold different functions in it. A workstream that creates new
-  `spaceflex.py` functions declares no functions and owns the whole file, so it runs
-  alone. If a change needs something outside the scope, stop and release instead of
-  widening it.
-- Before claiming, run `git status --short`: files already modified without a claim are
-  another chat's live work. Pick a different workstream rather than editing around them.
-- Finish with `python agent_coord.py release <workstream> --agent <chat-label> --done`.
-  Release without `--done` hands the workstream back open.
-- When no workstream is available, report that and stop. Do not invent a duplicate task
-  another chat may already own; add or reorder areas in `agent_tasks.json` deliberately.
+A custom claim ledger was tried here and removed. It was advisory, and the built-in
+Mission/AUTO-RUN judge has no project hook: it chooses the next prompt from the chat's
+transcript and the names of tools it called, not from files in the repo. A script cannot
+be wired into that judge from this checkout.
 
-The tool is stdlib-only, never edits source, and is safe to run on a working machine.
+- One tab = one task. Give every tab a distinct goal and files. The judge continues that
+  tab's own transcript; it does not read a shared queue. Two tabs with the same goal can
+  still duplicate work (and later conflict), so do not paste one generic prompt into two
+  chats.
+- Every parallel chat must run in **Worktree** mode, not **Local**. Local is the single
+  shared checkout: two local chats overwrite each other. If the runtime selector is not
+  visible or the folder is not a Git root, fix that before starting the second chat.
+- Keep the main checkout clean. Worktree chats commit on their branches; merge or open a
+  PR after review. Run releases from the main checkout only, after those merges.
+- A single chat may use Local when no other chat is touching this checkout. Before
+  editing, run `git status --short`; uncommitted files you did not make belong to another
+  workspace, so stop rather than edit around them.
+- Merge conflicts are the only remaining collision. Resolve them in Git; never overwrite
+  or delete another worktree's files.
 
 ## Build
 
