@@ -109,15 +109,26 @@ def require_default_branch():
     """Fail before anything is written when the bump cannot land on the default branch.
 
     main() calls this before the version bump and the build, so a refused release leaves
-    spaceflex.py untouched instead of bumped-but-unreleased.
+    spaceflex.py untouched instead of bumped-but-unreleased. The tag is created on the
+    remote default branch's head, so an unknown branch is refused rather than guessed:
+    pushing HEAD:some-feature would leave the tag on the old code.
     """
     branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], quiet=True).stdout.strip()
+    if not branch:
+        sys.exit("Not inside a git checkout - a release needs the bump committed and pushed "
+                 "to the default branch. Clone the repo and run this from there; nothing was "
+                 "tagged or published.")
     target = default_branch()
-    if target and branch != target:
+    if not target:
+        sys.exit("Cannot tell which branch this repo releases from (origin/HEAD is unset), "
+                 "so the tag could point at code without the bump. Run "
+                 "`git remote set-head origin -a` once, then run this again; nothing was "
+                 "tagged or published.")
+    if branch != target:
         # The tag is created on the default branch, so the bump has to land there too.
         sys.exit(f"On branch '{branch}' but this repo's default branch is '{target}'. "
-                 f"Switch to {target} and run again - nothing was bumped or published.")
-    return target or branch
+                 f"Switch to {target} and run again; nothing was tagged or published.")
+    return target
 
 
 def commit_bump(version):
@@ -127,8 +138,6 @@ def commit_bump(version):
     push git refused would offer a build whose APP_VERSION is still the old one. Abort
     here instead; the commit stays local, so once the push is fixed a re-run only pushes.
     """
-    if not os.path.isdir(os.path.join(ROOT, ".git")):
-        return
     target = require_default_branch()
     run(["git", "add", SRC], quiet=True)
     changed = run(["git", "diff", "--quiet", "HEAD", "--", SRC], quiet=True).returncode != 0

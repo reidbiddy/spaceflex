@@ -22,13 +22,25 @@ UPDATE_CONFIG = {"github_repo": "someone/spaceflex"}
 '''
 
 
+def write_source(path, version="2.9.5"):
+    """Write the stand-in source with APP_VERSION set to version."""
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(FAKE_SOURCE.replace('"2.9.5"', f'"{version}"'))
+
+
+def read_version(path):
+    with open(path, encoding="utf-8") as f:
+        return release.get_version(f.read())
+
+
 class FakeGit:
     """Answers each git command release.py issues, and records them in order."""
 
-    def __init__(self, commit=0, push=0, dirty=True):
+    def __init__(self, commit=0, push=0, dirty=True, branch="main"):
         self.commit = commit
         self.push = push
         self.dirty = dirty
+        self.branch = branch
         self.calls = []
 
     def __call__(self, cmd, quiet=False):
@@ -43,7 +55,7 @@ class FakeGit:
         elif cmd[:3] == ["git", "diff", "--quiet"]:
             rc = 1 if self.dirty else 0
         elif cmd[:3] == ["git", "rev-parse", "--abbrev-ref"]:
-            out = "main\n"
+            out = f"{self.branch}\n" if self.branch else ""
         return subprocess.CompletedProcess(cmd, rc, out, err)
 
     def commands(self, *prefix):
@@ -57,7 +69,7 @@ class ReleaseBumpTest(unittest.TestCase):
         self.dir = tempfile.mkdtemp(prefix="sf_release_")
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.src = os.path.join(self.dir, "spaceflex.py")
-        self.write_source("2.9.5")
+        write_source(self.src)
         os.mkdir(os.path.join(self.dir, ".git"))
         self.published = []
         self.builds = []
@@ -72,14 +84,6 @@ class ReleaseBumpTest(unittest.TestCase):
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
-
-    def write_source(self, version):
-        with open(self.src, "w", encoding="utf-8", newline="") as f:
-            f.write(FAKE_SOURCE.replace('"2.9.5"', f'"{version}"'))
-
-    def version_written(self):
-        with open(self.src, encoding="utf-8") as f:
-            return release.get_version(f.read())
 
     def run_release(self, *args, **fake_git):
         self.git = FakeGit(**fake_git)
@@ -109,7 +113,7 @@ class ReleaseBumpTest(unittest.TestCase):
         self.assertEqual(commit[0][-1], self.src)
         self.assertEqual(self.git.commands("git", "push"),
                          [["git", "push", "origin", "HEAD:main"]])
-        self.assertEqual(self.version_written(), "3.0.0", "the bump is written before the push")
+        self.assertEqual(read_version(self.src), "3.0.0", "the bump is written before the push")
         self.assertIn("non-fast-forward", self.out.getvalue(), "git's own reason must be shown")
         self.assertIn("nothing was tagged or published", self.exit_message)
         self.assertIn("python release.py 3.0.0", self.exit_message, "name the re-run command")
@@ -130,7 +134,7 @@ class ReleaseBumpTest(unittest.TestCase):
     def test_rerun_with_the_same_version_only_pushes(self):
         # What a rejected push leaves behind: the bump commit exists, so the version is
         # already 3.0.0 and the retry must not add an empty second release commit.
-        self.write_source("3.0.0")
+        write_source(self.src, "3.0.0")
         code = self.run_release("3.0.0", push=0, dirty=False)
         self.assertEqual(code, 0)
         self.assertEqual(self.git.commands("git", "commit"), [], "no empty second commit")
@@ -138,14 +142,25 @@ class ReleaseBumpTest(unittest.TestCase):
                          [["git", "push", "origin", "HEAD:main"]])
         self.assertEqual(self.published, [("someone/spaceflex", "3.0.0")])
 
-    def test_no_git_checkout_still_publishes(self):
-        # A source tarball has no bump commit to make; this path predates the fix.
+    def test_unknown_default_branch_stops_before_the_bump(self):
+        # origin/HEAD unset: pushing HEAD:some-feature would leave the tag on the old code,
+        # so the release is refused instead of guessing which branch GitHub will tag.
+        with mock.patch.object(release, "default_branch", lambda: None):
+            code = self.run_release("3.0.0", dirty=False)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.builds, [], "refuse before building")
+        self.assertEqual(self.published, [])
+        self.assertEqual(read_version(self.src), "2.9.5", "no bump is written")
+        self.assertIn("origin/HEAD", self.exit_message)
+
+    def test_a_non_git_checkout_stops_before_the_bump(self):
         os.rmdir(os.path.join(self.dir, ".git"))
-        code = self.run_release("3.0.0", dirty=False)
-        self.assertEqual(code, 0)
-        self.assertEqual(self.git.commands("git", "commit"), [])
-        self.assertEqual(self.git.commands("git", "push"), [])
-        self.assertEqual(self.published, [("someone/spaceflex", "3.0.0")])
+        code = self.run_release("3.0.0", dirty=False, branch="")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.builds, [])
+        self.assertEqual(self.published, [])
+        self.assertEqual(read_version(self.src), "2.9.5")
+        self.assertIn("git checkout", self.exit_message)
 
 
 GIT = shutil.which("git")
@@ -162,8 +177,7 @@ class RealGitBumpTest(unittest.TestCase):
         self.remote = os.path.join(self.dir, "remote.git")
         os.mkdir(self.repo)
         self.src = os.path.join(self.repo, "spaceflex.py")
-        with open(self.src, "w", encoding="utf-8", newline="") as f:
-            f.write(FAKE_SOURCE)
+        write_source(self.src)
         self.git("init", "-q", "-b", "main", self.repo)
         self.git("init", "-q", "--bare", self.remote)
         self.git("--git-dir", self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -173,6 +187,9 @@ class RealGitBumpTest(unittest.TestCase):
         self.git("-C", self.repo, "add", "spaceflex.py")
         self.git("-C", self.repo, "commit", "-qm", "Initial")
         self.git("-C", self.repo, "remote", "add", "origin", self.remote)
+        # A normal clone has this; it is how release.py learns the default branch.
+        self.git("-C", self.repo, "symbolic-ref", "refs/remotes/origin/HEAD",
+                 "refs/remotes/origin/main")
         for patch in (mock.patch.object(release, "ROOT", self.repo),
                       mock.patch.object(release, "SRC", self.src)):
             patch.start()
@@ -182,10 +199,6 @@ class RealGitBumpTest(unittest.TestCase):
     def git(*args):
         return subprocess.run(["git"] + list(args), check=True, capture_output=True,
                               text=True).stdout
-
-    def write_version(self, version):
-        with open(self.src, "w", encoding="utf-8", newline="") as f:
-            f.write(FAKE_SOURCE.replace('"2.9.5"', f'"{version}"'))
 
     def subject(self, *rev):
         return self.git("-C", self.repo, "log", "-1", "--format=%s", *rev).strip()
@@ -198,15 +211,29 @@ class RealGitBumpTest(unittest.TestCase):
                                             "main:spaceflex.py"))
 
     def test_the_bump_commit_reaches_the_remote(self):
-        self.write_version("3.0.0")
+        write_source(self.src, "3.0.0")
         with redirect_stdout(io.StringIO()):
             release.commit_bump("3.0.0")
         self.assertEqual(self.subject(), "Release 3.0.0")
         self.assertEqual(self.subject("origin/main"), "Release 3.0.0")
         self.assertEqual(self.remote_version(), "3.0.0", "the tag's target must carry the bump")
 
+    def test_the_release_commit_leaves_a_foreign_staged_file_staged(self):
+        foreign = os.path.join(self.repo, "review-notes.md")
+        with open(foreign, "w", encoding="utf-8") as f:
+            f.write("another agent's work\n")
+        self.git("-C", self.repo, "add", "review-notes.md")
+        write_source(self.src, "3.0.0")
+        with redirect_stdout(io.StringIO()):
+            release.commit_bump("3.0.0")
+        committed = self.git("-C", self.repo, "show", "--name-only", "--format=",
+                             "HEAD").split()
+        self.assertEqual(committed, ["spaceflex.py"], "only the bump is committed")
+        staged = self.git("-C", self.repo, "diff", "--cached", "--name-only").split()
+        self.assertEqual(staged, ["review-notes.md"], "their staged file is untouched")
+
     def test_a_rejected_push_leaves_the_remote_untouched(self):
-        self.write_version("3.0.0")
+        write_source(self.src, "3.0.0")
         with redirect_stdout(io.StringIO()):
             release.commit_bump("3.0.0")
         other = os.path.join(self.dir, "other")
@@ -219,7 +246,7 @@ class RealGitBumpTest(unittest.TestCase):
         self.git("-C", other, "commit", "-qm", "Move main ahead")
         self.git("-C", other, "push", "-q", "origin", "main")
 
-        self.write_version("3.0.1")
+        write_source(self.src, "3.0.1")
         with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as caught:
             release.commit_bump("3.0.1")
         self.assertIn("rejected", str(caught.exception))
