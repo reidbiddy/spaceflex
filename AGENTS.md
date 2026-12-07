@@ -51,7 +51,7 @@ python release.py 3.0.0         # explicit version
 
 - The bump is committed to `spaceflex.py` and pushed **before** the release is created,
   and `commit_bump()` refuses to run off the default branch — the version must land on
-  `main`, because the tag points at its head.
+  `main`. A push git rejects stops the run before anything is tagged or uploaded.
 - `gh` must be signed in (`gh auth status`); `release.py` finds `gh.exe` in
   `C:\Program Files\GitHub CLI` even when it is not on `PATH`.
 - Publish only when the user asks. A real release reaches every install: the app's

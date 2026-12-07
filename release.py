@@ -121,15 +121,36 @@ def require_default_branch():
 
 
 def commit_bump(version):
+    """Commit the bump and push it, or stop before anything is tagged or uploaded.
+
+    The release tag is created on the remote default branch's head, so publishing after a
+    push git refused would offer a build whose APP_VERSION is still the old one. Abort
+    here instead; the commit stays local, so once the push is fixed a re-run only pushes.
+    """
     if not os.path.isdir(os.path.join(ROOT, ".git")):
         return
     target = require_default_branch()
     run(["git", "add", SRC], quiet=True)
-    done = run(["git", "commit", "-m", f"Release {version}"], quiet=True)
-    if done.returncode == 0:
-        # Push the branch explicitly: a bare `git push` follows this checkout's upstream,
-        # which is not necessarily the branch the release tag will point at.
-        run(["git", "push", "origin", f"HEAD:{target}"], quiet=True)
+    changed = run(["git", "diff", "--quiet", "HEAD", "--", SRC], quiet=True).returncode != 0
+    if changed:
+        # The pathspec keeps a file another agent staged out of the release commit.
+        done = run(["git", "commit", "-m", f"Release {version}", "--", SRC], quiet=True)
+        if done.returncode != 0:
+            detail = (done.stderr or done.stdout).strip()
+            if detail:
+                print(detail)
+            sys.exit(f"Could not commit the {version} bump - nothing was tagged or published")
+    # Push the branch explicitly: a bare `git push` follows this checkout's upstream,
+    # which is not necessarily the branch the release tag will point at.
+    done = run(["git", "push", "origin", f"HEAD:{target}"], quiet=True)
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout).strip()
+        if detail:
+            print(detail)
+        kept = f"The {version} bump is committed locally; " if changed else ""
+        sys.exit(f"Push to origin/{target} was rejected - nothing was tagged or published.\n"
+                 f"{kept}reconcile this checkout with origin/{target} (git pull --rebase if "
+                 f"origin has moved ahead), then run `python release.py {version}` again.")
 
 
 def publish(repo, version):
