@@ -6,7 +6,7 @@ coordinator promotes an item to a task, assigns one owner, and removes it when s
 ## Shipped
 
 - **Security P1 - signed license record (2026-12-07).** Current shape is documented in
-  `security.md`; `test_license_gate.py` has 27 tests covering the forged record, signature
+  `security.md`; `test_license_gate.py` has 29 tests covering the forged record, signature
   and timestamp tampering, migration cutoff and clock rollback, key replacement/removal,
   offline and skew. Residual: unsigned records are still trusted until 2027-06-30, the HMAC
   key ships in the exe, and the record is not machine-bound, so key sharing is unchanged.

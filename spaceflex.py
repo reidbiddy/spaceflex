@@ -557,7 +557,7 @@ def _backup_json(path, expected):
             return
         with open(path + ".bak", "wb") as f:
             f.write(raw)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         pass
 
 
@@ -1726,10 +1726,11 @@ def save_license(data):
         previous_key = ""
     try:
         _write_json(LICENSE_FILE, payload, dict)
-    except OSError:
+    except (OSError, RecursionError):
         return
-    if previous_key and previous_key != payload["key"]:
-        # a key change must not leave the old key recoverable from the backup
+    if not payload["key"] or previous_key != payload["key"]:
+        # a key change (or an unreadable previous record) must not leave an old key
+        # recoverable from the backup
         try:
             os.remove(LICENSE_FILE + ".bak")
         except OSError:

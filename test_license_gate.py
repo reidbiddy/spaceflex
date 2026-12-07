@@ -314,6 +314,18 @@ class LicenseGateTest(unittest.TestCase):
             f.write("not json")
         self.assertEqual(sf.load_license(), {})
 
+    def test_a_stale_backup_cannot_restore_a_replaced_key(self):
+        sf.save_license({"key": "KEY-1", "valid": True, "validated_at": NOW})
+        sf.save_license({"key": "KEY-1", "valid": True, "validated_at": NOW + 1})
+        self.assertTrue(os.path.exists(sf.LICENSE_FILE + ".bak"))
+        with open(sf.LICENSE_FILE, "w", encoding="utf-8") as f:
+            f.write("not json")
+        sf.save_license({"key": "KEY-2", "valid": True, "validated_at": NOW})
+        self.assertFalse(os.path.exists(sf.LICENSE_FILE + ".bak"))
+        with open(sf.LICENSE_FILE, "w", encoding="utf-8") as f:
+            f.write("not json")
+        self.assertEqual(sf.load_license(), {})
+
     def test_changing_the_key_removes_the_old_backup(self):
         sf.save_license({"key": "KEY-1", "valid": True, "validated_at": NOW})
         sf.save_license({"key": "KEY-2", "valid": True, "validated_at": NOW})
@@ -358,8 +370,14 @@ class LicenseGateTest(unittest.TestCase):
 
     def test_a_deeply_nested_file_does_not_stop_launch(self):
         with open(sf.LICENSE_FILE, "w", encoding="utf-8") as f:
-            f.write("[" * 2000 + "]" * 2000)
+            f.write("[" * 100000 + "]" * 100000)
         self.assertEqual(sf.load_license(), {})
+
+    def test_saving_over_a_deeply_nested_file_does_not_raise(self):
+        with open(sf.LICENSE_FILE, "w", encoding="utf-8") as f:
+            f.write("[" * 100000 + "]" * 100000)
+        sf.save_license({"key": "K", "valid": True, "validated_at": NOW})
+        self.assertEqual(sf.load_license()["key"], "K")
 
     def test_load_license_never_raises_on_junk(self):
         for junk in ("not json", "[]", "null", '{"validated_at": {}}'):

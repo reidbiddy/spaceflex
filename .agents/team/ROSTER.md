@@ -45,6 +45,9 @@ skill by name.
 - `spaceflex-auditor` - the release-blocker review checklist; the built-in
   `freebuff-auditor` is the agent that runs it.
 
+Availability is not execution: builder and auditor run on most tasks; release and ideas run
+only when their trigger is hit.
+
 ## When to spawn
 
 - **Security**: any change to licensing, the updater, config files, secrets or a release.
