@@ -48,6 +48,7 @@ class FakeApp:
         self._journal_failed = False
         self._boost_done = types.MethodType(sf.App._boost_done, self)
         self._run_worker = types.MethodType(sf.App._run_worker, self)
+        self._armed_profiles = types.MethodType(sf.App._armed_profiles, self)
         self._boost_worker = lambda *a: None
         self.boosts = []
         self.notes = []
@@ -355,6 +356,7 @@ class PublishWatchTest(unittest.TestCase):
             {"name": "C", "process": "   ", "path": "", "auto": True},
             {"name": "D", "process": "NoPath.exe", "auto": True},
         ])
+        app._armed_profiles = types.MethodType(sf.App._armed_profiles, app)
         sf.App._publish_watch(app)
         self.assertEqual(app._watch, (("game.exe", r"c:\games\game.exe"), ("nopath.exe", "")),
                          "unarmed, blank and path-less profiles are handled exactly once")

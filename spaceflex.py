@@ -2835,12 +2835,16 @@ class App(ctk.CTk):
     # ---- self-firing profiles
     AUTO_POLL = 4.0     # seconds between image-name polls while self-firing is armed
 
+    def _armed_profiles(self):
+        """The one definition of an armed profile: auto on and a process name to match."""
+        return [pf for pf in getattr(self, "profiles", [])
+                if pf.get("auto") and (pf.get("process") or "").strip()]
+
     def _publish_watch(self):
         """Hand the watcher a plain snapshot: it must never read self.profiles off-thread."""
         self._watch = tuple(
             (pf["process"].strip().lower(), (pf.get("path") or "").strip().lower())
-            for pf in getattr(self, "profiles", [])
-            if pf.get("auto") and (pf.get("process") or "").strip())
+            for pf in self._armed_profiles())
 
     def set_watch(self, on):
         self.settings["profiles"] = {**self.settings.get("profiles", {}), "watch": bool(on)}
@@ -2910,13 +2914,13 @@ class App(ctk.CTk):
         name = ready[0]                             # one per poll: two boosts would supersede
         for other in ready[1:]:
             self._auto_seen[other] = 0              # staggered onto a later poll, not dropped
-        pf = next((pf for pf in self.profiles
-                   if pf.get("auto") and pf["process"].strip().lower() == name), None)
+        pf = next((pf for pf in self._armed_profiles()
+                   if pf["process"].strip().lower() == name), None)
         if not pf:
             return
-        self.auto_activate(pf, named_only=bool(paths[name]) and not exes.get(name))
+        self.auto_activate(pf, generic_name=bool(paths[name]) and not exes.get(name))
 
-    def auto_activate(self, pf, named_only=False):
+    def auto_activate(self, pf, generic_name=False):
         """Apply a profile because its game started - nothing a game start cannot justify.
 
         close is [] and launch is None on purpose: _boost() runs close_processes() and
@@ -2925,7 +2929,7 @@ class App(ctk.CTk):
         exactly like a manual ACTIVATE, so the journal records the first was and the undo
         offer still works.
         """
-        note = "  (GENERIC NAME - CONFIRM THE GAME PATH)" if named_only else ""
+        note = "  (GENERIC NAME - CONFIRM THE GAME PATH)" if generic_name else ""
         self.notify(f"{pf['name'].upper()} STARTED - APPLYING PROFILE{note}")
         self.start_boost(pf.get("plan", False), pf.get("gamemode", False), [], None,
                          pf["process"] if pf.get("boost") else None,
