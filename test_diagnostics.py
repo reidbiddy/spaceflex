@@ -175,6 +175,41 @@ class LogFileTest(LogFixture):
         self.assertIn("[redacted]", text)
 
 
+class ReportSplitTest(LogFixture):
+    """Header, recent-log and compose are separate; redaction happens only in compose."""
+
+    def test_header_is_fixed_text_and_never_carries_the_log(self):
+        header = sf.diagnostics_header("RTX 4060")
+        self.assertIn(sf.APP_VERSION, header)
+        self.assertIn("GPU RTX 4060", header)
+        self.assertRegex(header, r"ADMIN (YES|NO)")
+        self.assertNotIn("RECENT LOG", header)
+        self.assertNotIn(sf.CONFIG_DIR, header)
+
+    def test_recent_log_is_raw_and_compose_is_where_redaction_happens(self):
+        sf.remember_secret("KEY-7777-1111")
+        with open(sf.LOG_FILE, "w", encoding="utf-8") as f:
+            f.write(f"raw KEY-7777-1111 alice@example.com at {HOME}\\notes.txt\n")
+        section = sf.diagnostics_recent_log()
+        self.assertIn("RECENT LOG", section)
+        self.assertIn(sf.CONFIG_DIR, section)
+        self.assertIn("KEY-7777-1111", section)      # untouched until composition
+        report = sf.compose_diagnostics("HEADER", section)
+        self.assertTrue(report.startswith("HEADER\n"))
+        for leaked in ("KEY-7777", "alice@example.com"):
+            self.assertNotIn(leaked, report)
+        self.assertIn("[redacted]", report)
+
+    def test_diagnostics_text_is_header_plus_redacted_recent_log(self):
+        with mock.patch.object(sf, "diagnostics_header", return_value="HEAD") as header, \
+                mock.patch.object(sf, "diagnostics_recent_log",
+                                  return_value="body alice@example.com") as recent:
+            text = sf.diagnostics_text("RTX 4060")
+        header.assert_called_once_with("RTX 4060")
+        recent.assert_called_once_with()
+        self.assertEqual(text, "HEAD\nbody <email>")
+
+
 class CrashHookTest(LogFixture):
     def test_uncaught_and_thread_exceptions_reach_the_log(self):
         saved = (sys.excepthook, threading.excepthook,

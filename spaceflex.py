@@ -1003,20 +1003,32 @@ def _recent_log():
     return "".join(deque(lines, maxlen=LOG_TAIL)).strip()
 
 
-def diagnostics_text(gpu=""):
-    """Clipboard text for COPY DIAGNOSTICS: version, GPU, platform and recent actions."""
-    header = [
+def diagnostics_header(gpu=""):
+    """The fixed app/platform header. Deliberately composed outside redact(): a user
+    called "admin" must not turn ADMIN into <user>. Everything below it is redacted."""
+    return "\n".join([
         f"{APP_NAME} {APP_VERSION}",
         f"Windows {platform.release()} {platform.version()} ({platform.machine()})",
         "Python " + platform.python_version()
         + (" FROZEN" if getattr(sys, "frozen", False) else " SOURCE"),
         f"ADMIN {'YES' if is_admin() else 'NO'}",
         f"GPU {gpu or 'UNKNOWN'}",
-    ]
-    # the header is fixed app/platform text, so it is composed outside redact(): a user
-    # called "admin" must not turn ADMIN into <user>, while CONFIG and the log still are
-    data = redact(f"CONFIG {CONFIG_DIR}\n\nRECENT LOG\n{_recent_log() or '(no entries yet)'}")
-    return "\n".join(header) + "\n" + data
+    ])
+
+
+def diagnostics_recent_log():
+    """CONFIG and the newest log lines, still raw: compose_diagnostics does the redaction."""
+    return f"CONFIG {CONFIG_DIR}\n\nRECENT LOG\n{_recent_log() or '(no entries yet)'}"
+
+
+def compose_diagnostics(header, recent_log):
+    """Join the unredacted fixed header to the redacted body. The report's only redaction."""
+    return header + "\n" + redact(recent_log)
+
+
+def diagnostics_text(gpu=""):
+    """Clipboard text for COPY DIAGNOSTICS: version, GPU, platform and recent actions."""
+    return compose_diagnostics(diagnostics_header(gpu), diagnostics_recent_log())
 
 
 # Windows stores per-app GPU choices by executable path: value name = full .exe path,
@@ -1881,6 +1893,75 @@ def field(parent, placeholder=""):
                         placeholder_text_color=MUTED)
 
 
+# ------------------------------------------------------------ sidebar
+# names in the rail, in display order, mapped to the page builder method each one calls.
+# The layout test builds the same rows from this dict, so the two cannot drift apart.
+PAGE_BUILDERS = {
+    "OVERVIEW": "pg_overview",
+    "GAME MODE": "pg_game",
+    "PROFILES": "pg_profiles",
+    "DISPLAY": "pg_display",
+    "NETWORK": "pg_network",
+    "DISK": "pg_disk",
+    "CLEANER": "pg_clean",
+    "BACKGROUND": "pg_background",
+    "STARTUP": "pg_start",
+    "LICENSE": "pg_license",
+}
+SCROLLED_PAGES = frozenset({"GAME MODE", "PROFILES", "DISPLAY", "NETWORK", "DISK",
+                            "LICENSE", "DEV TOOLS"})
+
+
+def build_sidebar(app, builders):
+    """Build the left rail and its nav rows; returns (rail frame, COPY DIAGNOSTICS label).
+
+    Kept out of App.__init__ so the headless layout test can build the real rail in a
+    1000x620 window - the app's minimum size - and check the link is actually on screen.
+    """
+    side = ctk.CTkFrame(app, width=210, corner_radius=0, fg_color=PANEL,
+                        border_width=1, border_color=BORDER)
+    side.grid(row=0, column=0, sticky="ns")
+    side.pack_propagate(False)
+    ctk.CTkLabel(side, text=APP_NAME.upper(), font=("Consolas", 22, "bold"),
+                 text_color=TEXT).pack(anchor="w", padx=20, pady=(26, 0))
+    tag = ctk.CTkFrame(side, fg_color="transparent")
+    tag.pack(anchor="w", padx=20, pady=(0, 28))
+    app.pulse_dot = tk.Canvas(tag, width=8, height=8, bg=PANEL, highlightthickness=0)
+    app.pulse_dot.pack(side="left", pady=1)
+    app.pulse_id = app.pulse_dot.create_oval(1, 1, 7, 7, fill=ACCENT, outline="")
+    app.pulse_on = True
+    ctk.CTkLabel(tag, text=" SYSTEM CONTROL", font=MONO_S, text_color=ACCENT).pack(side="left")
+
+    app.pages, app.nav = {}, {}
+    for i, (name, build) in enumerate(builders.items(), 1):
+        if name in SCROLLED_PAGES:
+            page = ctk.CTkScrollableFrame(app, fg_color="transparent", corner_radius=0,
+                                          scrollbar_fg_color=BG, scrollbar_button_color=BORDER,
+                                          scrollbar_button_hover_color=MUTED)
+        else:
+            page = ctk.CTkFrame(app, fg_color="transparent", corner_radius=0)
+        app.pages[name] = page
+        build(page)
+        row = ctk.CTkFrame(side, fg_color="transparent", corner_radius=0, height=40)
+        row.pack(fill="x")
+        strip = ctk.CTkFrame(row, width=3, height=40, corner_radius=0, fg_color=PANEL)
+        strip.pack(side="left", fill="y")
+        b = ctk.CTkButton(row, text=f"{i:02d}   {name}", anchor="w", height=40, corner_radius=0,
+                          font=MONO, fg_color="transparent", hover_color=EMPTY, text_color=MUTED,
+                          command=lambda n=name: app.show(n))
+        b.pack(side="left", fill="x", expand=True)
+        app.nav[name] = (b, strip)
+
+    # pinned to the sidebar, not the bottom bar: the bar's right side is shared with
+    # the update and undo labels, and a diagnostics link packed there is squeezed to
+    # nothing whenever an update is offered - exactly when support is most needed
+    diag_lbl = ctk.CTkLabel(side, text="COPY DIAGNOSTICS", font=MONO_S, text_color=MUTED,
+                            cursor="hand2")
+    diag_lbl.pack(side="bottom", anchor="w", padx=20, pady=(0, 18))
+    diag_lbl.bind("<Button-1>", lambda e: app.copy_diagnostics())
+    return side, diag_lbl
+
+
 # ------------------------------------------------------------ app
 class App(ctk.CTk):
     def __init__(self):
@@ -1937,55 +2018,10 @@ class App(ctk.CTk):
         self._auto_seen = {}        # image name -> consecutive polls seen; 2 fires a profile
         self._auto_primed = False
 
-        side = ctk.CTkFrame(self, width=210, corner_radius=0, fg_color=PANEL,
-                            border_width=1, border_color=BORDER)
-        side.grid(row=0, column=0, sticky="ns")
-        side.pack_propagate(False)
-        ctk.CTkLabel(side, text=APP_NAME.upper(), font=("Consolas", 22, "bold"),
-                     text_color=TEXT).pack(anchor="w", padx=20, pady=(26, 0))
-        tag = ctk.CTkFrame(side, fg_color="transparent")
-        tag.pack(anchor="w", padx=20, pady=(0, 28))
-        self.pulse_dot = tk.Canvas(tag, width=8, height=8, bg=PANEL, highlightthickness=0)
-        self.pulse_dot.pack(side="left", pady=1)
-        self.pulse_id = self.pulse_dot.create_oval(1, 1, 7, 7, fill=ACCENT, outline="")
-        self.pulse_on = True
-        ctk.CTkLabel(tag, text=" SYSTEM CONTROL", font=MONO_S, text_color=ACCENT).pack(side="left")
-
-        self.pages, self.nav = {}, {}
-        builders = {"OVERVIEW": self.pg_overview, "GAME MODE": self.pg_game,
-                    "PROFILES": self.pg_profiles, "DISPLAY": self.pg_display,
-                    "NETWORK": self.pg_network, "DISK": self.pg_disk,
-                    "CLEANER": self.pg_clean, "BACKGROUND": self.pg_background,
-                    "STARTUP": self.pg_start, "LICENSE": self.pg_license}
+        builders = {name: getattr(self, method) for name, method in PAGE_BUILDERS.items()}
         if devtools_enabled():
             builders["DEV TOOLS"] = self.pg_dev
-        for i, (name, build) in enumerate(builders.items(), 1):
-            if name in ("GAME MODE", "PROFILES", "DISPLAY", "NETWORK", "DISK", "LICENSE",
-                        "DEV TOOLS"):
-                page = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0,
-                                              scrollbar_fg_color=BG, scrollbar_button_color=BORDER,
-                                              scrollbar_button_hover_color=MUTED)
-            else:
-                page = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
-            self.pages[name] = page
-            build(page)
-            row = ctk.CTkFrame(side, fg_color="transparent", corner_radius=0, height=40)
-            row.pack(fill="x")
-            strip = ctk.CTkFrame(row, width=3, height=40, corner_radius=0, fg_color=PANEL)
-            strip.pack(side="left", fill="y")
-            b = ctk.CTkButton(row, text=f"{i:02d}   {name}", anchor="w", height=40, corner_radius=0,
-                              font=MONO, fg_color="transparent", hover_color=EMPTY, text_color=MUTED,
-                              command=lambda n=name: self.show(n))
-            b.pack(side="left", fill="x", expand=True)
-            self.nav[name] = (b, strip)
-
-        # pinned to the sidebar, not the bottom bar: the bar's right side is shared with
-        # the update and undo labels, and a diagnostics link packed there is squeezed to
-        # nothing whenever an update is offered - exactly when support is most needed
-        self.diag_lbl = ctk.CTkLabel(side, text="COPY DIAGNOSTICS", font=MONO_S, text_color=MUTED,
-                                     cursor="hand2")
-        self.diag_lbl.pack(side="bottom", anchor="w", padx=20, pady=(0, 18))
-        self.diag_lbl.bind("<Button-1>", lambda e: self.copy_diagnostics())
+        _, self.diag_lbl = build_sidebar(self, builders)
 
         self.refresh_nav_locks()
         bar = ctk.CTkFrame(self, height=26, corner_radius=0, fg_color="#07090b")
