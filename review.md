@@ -14,20 +14,6 @@ These items were the focus of the rewrite. Each is now addressed in code, so the
 
 ## Fixed since this pass
 
-- **The journal and the ACTIVATE/RESTORE ordering are covered by tests.**
-  `test_undo_journal.py` runs `start_boost`, `_boost`, `_restore_worker` and `restore()`
-  against a stand-in object with `powercfg`, the Game Mode write, the process scan and the
-  3 s measure faked and `JOURNAL_FILE` pointed at a temp file; `threading.Thread` is
-  replaced with one that runs its worker inline, so the ordering is exact. It pins: the
-  record is on disk with both items before the first change is applied (checked from inside
-  the faked writes), no record and no change when nothing is selected; a partial restore
-  keeps only the failed item in the record and on the undo offer, and a retry drops it; a
-  boost superseded before it starts applies nothing, and a RESTORE during the measure stops
-  the report, the benchmark and the launch while leaving the applied tweaks for RESTORE;
-  and `restore()` bumps the generation, clears `prev_*`/`journal_id`, and a boost holding the
-  old generation cannot re-apply afterwards. This covers steps 1-5 of the manual plan's
-  ordering checks without touching the real power plan or registry; the manual plan is still
-  what proves the real `powercfg`/registry writes.
 - **One copy runs at a time, and `profiles.json` survives a crash mid-save.** A named mutex
   (`claim_single_instance`, `Local\SpaceFlex_instance`) is taken in `__main__` before the
   window is built; a second launch - the autostart copy plus a manual double-click - exits

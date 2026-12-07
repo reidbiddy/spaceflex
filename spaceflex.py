@@ -509,41 +509,79 @@ def claim_single_instance(name="Local\\SpaceFlex_instance"):
         return True
 
 
-def set_aside_unreadable(path):
-    """Keep the bytes of a file that cannot be parsed, so the next save cannot erase them."""
+# ---- JSON files that survive a crash
+# profiles.json and settings.json are whole-file rewrites. A crash mid-write used to leave a
+# truncated file behind, and an unreadable file used to be set aside over the last good copy.
+# Both now write a temp file, fsync it, keep the previous good contents as .bak and rename
+# into place; a file that still cannot be parsed is moved to .bad, which keeps its bytes for
+# inspection and cannot clobber the .bak. journal.json keeps its own write path on purpose:
+# a .bak there would resurrect undo entries the user already settled.
+def _backup_json(path, expected):
+    """Copy path to path + ".bak" while it still parses as expected. Best effort."""
     try:
-        os.replace(path, path + ".bak")
+        with open(path, "r", encoding="utf-8") as f:
+            if not isinstance(json.load(f), expected):
+                return
+    except (OSError, ValueError):
+        return
+    try:
+        with open(path, "rb") as src, open(path + ".bak", "wb") as dst:
+            dst.write(src.read())
+    except OSError:
+        pass
+
+
+def _quarantine(path):
+    """Move a file that cannot be parsed to path + ".bad", keeping its bytes to inspect."""
+    try:
+        os.replace(path, path + ".bad")
     except OSError:
         pass
 
 
 def load_profiles():
-    """Saved profiles, or [] when there are none.
+    """Saved profiles, the last good .bak when the live file is unreadable, else [].
 
-    A profiles.json that exists but cannot be parsed is moved to profiles.json.bak rather
-    than reported as "no profiles": the next save would otherwise overwrite the only copy.
+    A profiles.json that cannot be parsed is moved to profiles.json.bad: the bytes are kept,
+    and the last good .bak is not replaced by them, so a later save cannot erase it.
     """
     try:
-        with open(PROFILE_FILE, encoding="utf-8") as f:
+        with open(PROFILE_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
+        if isinstance(data, list):
+            return data
     except FileNotFoundError:
         return []
-    except Exception:
-        set_aside_unreadable(PROFILE_FILE)
-        return []
-    if not isinstance(data, list):
-        set_aside_unreadable(PROFILE_FILE)
-        return []
-    return data
+    except (OSError, ValueError):
+        pass
+    _quarantine(PROFILE_FILE)
+    try:
+        with open(PROFILE_FILE + ".bak", "r", encoding="utf-8") as f:
+            backup = json.load(f)
+        if isinstance(backup, list):
+            return backup
+    except (OSError, ValueError):
+        pass
+    return []
 
 
 def save_profiles(profiles):
-    """Replace profiles.json atomically: a crash mid-write leaves the previous file intact."""
+    """Write profiles.json atomically, keeping the previous good contents as .bak."""
     os.makedirs(CONFIG_DIR, exist_ok=True)
     tmp = PROFILE_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(profiles, f, indent=2)
-    os.replace(tmp, PROFILE_FILE)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(profiles, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        _backup_json(PROFILE_FILE, list)
+        os.replace(tmp, PROFILE_FILE)
+    except BaseException:
+        try:
+            os.remove(tmp)              # leave nothing half-written for the next save
+        except OSError:
+            pass
+        raise
 
 
 # ---- undo journal
@@ -1206,23 +1244,6 @@ def load_base_scene(w, h):
     return make_scene(w, h), False
 
 
-def _settings_backup():
-    """Keep the last settings.json that parsed as settings.json.bak. Best effort."""
-    try:
-        with open(SETTINGS_FILE, "rb") as src, open(SETTINGS_FILE + ".bak", "wb") as dst:
-            dst.write(src.read())
-    except OSError:
-        pass
-
-
-def _quarantine_settings():
-    """Move an unreadable settings.json aside so the same bad file is not read every launch."""
-    try:
-        os.replace(SETTINGS_FILE, SETTINGS_FILE + ".bad")
-    except OSError:
-        pass
-
-
 def load_settings():
     """Saved settings, the last good .bak when the live file is unreadable, else {}.
 
@@ -1238,7 +1259,7 @@ def load_settings():
         return {}                   # no file is a normal first run, not a corrupted one
     except (OSError, ValueError):
         pass
-    _quarantine_settings()
+    _quarantine(SETTINGS_FILE)
     try:
         with open(SETTINGS_FILE + ".bak", "r", encoding="utf-8") as f:
             backup = json.load(f)
@@ -1263,7 +1284,7 @@ def save_settings(data):
             json.dump(data, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        _settings_backup()
+        _backup_json(SETTINGS_FILE, dict)
         os.replace(tmp, SETTINGS_FILE)
     except BaseException:
         try:

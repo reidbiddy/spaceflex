@@ -1,7 +1,7 @@
 """Headless checks for the single-instance guard: no window is created and nothing is changed.
 
 The mutex is a real Windows mutex; the second "copy" is a real second Python process, so the
-test exercises the same CreateMutexW/ERROR_ALREADY_EXISTS path the autostart copy takes.
+test exercises the same CreateMutexW/ERROR_ALREADY_EXISTS path a second launch takes.
 """
 import ctypes
 import os
@@ -17,7 +17,7 @@ CHILD = "import spaceflex as sf; print('BUSY' if not sf.claim_single_instance() 
 class SingleInstanceTest(unittest.TestCase):
     def child(self):
         out = subprocess.run([sys.executable, "-c", CHILD], capture_output=True, text=True,
-                             cwd=os.path.dirname(os.path.abspath(sf.__file__)), timeout=180)
+                             cwd=os.path.dirname(os.path.abspath(sf.__file__)), timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
         return out.stdout.strip()
 
@@ -38,12 +38,23 @@ class SingleInstanceTest(unittest.TestCase):
         self.release()
         self.assertEqual(self.child(), "FREE")
 
-    def test_guard_runs_before_the_window_is_built(self):
+    def main_block(self):
         with open(os.path.abspath(sf.__file__), encoding="utf-8") as f:
             src = f.read()
-        main = src[src.index('if __name__ == "__main__":'):]
+        return src[src.index('if __name__ == "__main__":'):]
+
+    def test_guard_runs_before_the_window_is_built(self):
+        main = self.main_block()
+        self.assertIn("claim_single_instance()", main)
         self.assertLess(main.index("claim_single_instance()"), main.index("App().mainloop()"))
+
+    def test_second_launch_of_the_autostart_copy_stays_silent(self):
+        # a --minimized launch must not put a dialog over whatever the user is doing
+        main = self.main_block()
+        self.assertIn('"--minimized" not in sys.argv', main)
+        self.assertLess(main.index('"--minimized" not in sys.argv'),
+                        main.index("messagebox.showinfo"))
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(verbosity=2)
