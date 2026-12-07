@@ -2864,7 +2864,7 @@ class App(ctk.CTk):
 
     # ---- self-firing profiles
     AUTO_POLL = 4.0             # seconds between image-name polls while self-firing is armed
-    AUTO_PRIORITY_TRIES = 3     # ~4 s: the game is already running, so no 90 s wait
+    AUTO_PRIORITY_TRIES = 3     # ~4 s of gaps, ~9 s with the bench: no 90 s wait on a running game
 
     def _armed_profiles(self):
         """The one definition of an armed profile: auto on and a process name to match."""
