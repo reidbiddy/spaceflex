@@ -1901,7 +1901,9 @@ class App(ctk.CTk):
 
     def background_scan(self, kind, work, done, skip_if_busy=False):
         # psutil walks and subprocess calls belong here, not on the Tk thread; done()
-        # runs on the Tk thread and is dropped if a newer scan of the same kind started
+        # runs on the Tk thread and is dropped if a newer scan of the same kind started.
+        # skip_if_busy guards the optional long walk; the CPU readout is dispatched
+        # unconditionally so it keeps its 2-second cadence while the top-5 walk is busy.
         if skip_if_busy and self._scan_busy.get(kind):
             return
         gen = self._scan_gen.get(kind, 0) + 1
@@ -2005,7 +2007,7 @@ class App(ctk.CTk):
         # before mainloop() is running has its after(0, ...) dropped, which left the label
         # on DETECTING... until the watchdog replaced a good answer with UNKNOWN
         self.after(60, self._start_gpu_detect)
-        self.after(6000, self._gpu_watchdog)
+        self.after(5200, self._gpu_watchdog)
 
         p = self.panel(row2, "RAM optimizer", pack=False)
         p.pack(side="left", expand=True, fill="both", padx=5)
@@ -2043,7 +2045,9 @@ class App(ctk.CTk):
         self.safe_after(lambda: self.gpu_lbl.configure(text=name[:GPU_LABEL_MAX]))
 
     def _gpu_watchdog(self):
-        # belt and braces: if detection is somehow still running after 6s, stop waiting on it
+        # If detection somehow still has DETECTING... after ~5.2s, the probe budget
+        # (wmic 1.0s + CIM 1.5s, plus up to 2x0.5s kill-waits ≈ 4.2s) plus scheduling
+        # overruns should have cleared it. Force UNKNOWN so OVERVIEW cannot stay stuck.
         if not self._closing and self.gpu_lbl.cget("text") == "DETECTING...":
             self.gpu_lbl.configure(text="UNKNOWN")
 
@@ -2066,7 +2070,8 @@ class App(ctk.CTk):
             new = self.compute_access()
             if new != self.access:
                 self.refresh_access()
-        cpu, mem = psutil.cpu_percent(), psutil.virtual_memory()
+        mem = psutil.virtual_memory()
+        cpu = getattr(self, "_last_cpu", 0.0)
         try:
             disk = psutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\" if os.name == "nt" else "/")
         except Exception:
@@ -2083,6 +2088,7 @@ class App(ctk.CTk):
             bar.set(pct)
             d.configure(text=txt)
         self.graph.push(cpu, mem.percent)
+        self.background_scan("cpu", self._tick_cpu_work, self._tick_cpu_done)
         self.background_scan("top", top_consumers, self._show_top, skip_if_busy=True)
         self.status.configure(text=f"{APP_NAME.upper()} {APP_VERSION}   |   CPU {cpu:.0f}%   |   "
                                    f"MEM {mem.percent:.0f}%   |   ADMIN: {'YES' if is_admin() else 'NO'}"
@@ -2100,6 +2106,14 @@ class App(ctk.CTk):
         for a, b in self.toprows[len(rows):]:
             a.configure(text="")
             b.configure(text="")
+
+    def _tick_cpu_work(self):
+        return psutil.cpu_percent(interval=1)
+
+    def _tick_cpu_done(self, cpu):
+        if cpu is not None:
+            self._last_cpu = cpu
+
 
     # ---- game mode
     def pg_game(self, fr):
