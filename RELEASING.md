@@ -20,7 +20,7 @@ What `release.py` does, in order:
 1. Stops before writing anything unless this is a git checkout on the default branch
    (`main`). It asks origin which branch that is, so an unset or stale `origin/HEAD` is
    refused (`git remote set-head origin -a`) instead of tagged.
-2. Rewrites `APP_VERSION` in `spaceflex.py` — the only version string in the repo, so
+2. Rewrites `APP_VERSION` in `spaceflex.py` — the only SpaceFlex version string — so
    there is nothing else to bump.
 3. Builds the exe with PyInstaller from `SpaceFlex.spec`. A missing `spaceflex.ico` or a
    failed build stops here with nothing published — the rewrite stays in the working tree,
@@ -79,6 +79,5 @@ and drafts.
 
 - Keep `LICENSE_CONFIG["dev_tools"] = False` in anything you sell.
 - Code signing is separate: an unsigned exe works, but SmartScreen warns until it is signed.
-- There is no installer: the Inno Setup script and its `installer\` Setup output were
-  removed. Distribution is the portable `.exe`, and the updater replaces it in place;
-  `git log -- installer.iss` finds the old script if a Setup is ever wanted again.
+- The Inno Setup script is gone; its last version is `git show bb87b7f:installer.iss`.
+  Setup builds were local output, never committed — distribution is the portable `.exe`.
