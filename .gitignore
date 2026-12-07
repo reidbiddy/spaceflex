@@ -10,6 +10,9 @@ __pycache__/
 .env
 *.log
 
+# agent claim ledger (local to this checkout)
+.agent-claims.json*
+
 # Freebuff scratch
 .freebuff/
 .cloud-attachments/

@@ -27,6 +27,37 @@ target's contents intact. Prefer `cmd /c rmdir "C:\Users\retro\Downloads\spacefl
 with no trailing separator, and never delete *through* the junction to clean up the
 checkout.
 
+## Parallel agent chats: one claim per workstream
+
+Several chats can work in this checkout at once. They must not pick the same workstream:
+two agents editing one function overwrite each other, and the tests then describe a state
+neither agent wrote. `agent_coord.py` is the arbiter; `agent_tasks.json` is the shared
+board and `.agent-claims.json` is the local ledger (ignored by git).
+
+- Start new work with `python agent_coord.py next --agent <chat-label>`. It atomically
+  claims one open workstream that does not overlap any live claim, and prints the exact
+  prompt to follow. An auto-prompt generator must call this per chat and paste only the
+  returned prompt; never send the same generic prompt to two chats. Use a label unique to
+  the chat (its chat id): `next` resumes a label's existing claim, so two chats sharing a
+  label would receive the same assignment.
+- To resume work you already hold, run `python agent_coord.py claim <workstream> --agent
+  <chat-label>`. Before editing and before committing, run `python agent_coord.py check
+  <workstream> --agent <chat-label>`; a missing claim means stop, not force.
+- Long runs need `python agent_coord.py heartbeat <workstream> --agent <chat-label>`.
+  Claims expire after 90 minutes without one, so a dead chat cannot block a workstream.
+- Edit only the files and functions listed in your claim. `spaceflex.py` is the one file
+  two chats may share, and only when both claims name different functions; every other
+  file is exclusive. If a change needs something outside the scope, stop and release
+  instead of widening it.
+- Before claiming, run `git status --short`: files already modified without a claim are
+  another chat's live work. Pick a different workstream rather than editing around them.
+- Finish with `python agent_coord.py release <workstream> --agent <chat-label> --done`.
+  Release without `--done` hands the workstream back open.
+- When no workstream is available, report that and stop. Do not invent a duplicate task
+  another chat may already own; add or reorder areas in `agent_tasks.json` deliberately.
+
+The tool is stdlib-only, never edits source, and is safe to run on a working machine.
+
 ## Build
 
 ```
