@@ -79,5 +79,4 @@ and drafts.
 
 - Keep `LICENSE_CONFIG["dev_tools"] = False` in anything you sell.
 - Code signing is separate: an unsigned exe works, but SmartScreen warns until it is signed.
-- The Inno Setup script is gone; its last version is `git show bb87b7f:installer.iss`.
-  Setup builds were local output, never committed — distribution is the portable `.exe`.
+- The Inno Setup script is gone; recover it with `git show bb87b7f:installer.iss`.
