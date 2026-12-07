@@ -196,7 +196,8 @@ class UndoOfferClickTest(JournalBase):
         self.assertEqual(self.app.undo_lbl.text, "")
         self.assertEqual(self.app.notes[-1], "RESTORED GAME MODE")
 
-    def test_a_click_that_fails_part_way_keeps_the_failed_item_on_offer(self):
+    def failed_click(self):
+        """A plan+Game Mode crash record, offered, then clicked once with Game Mode failing."""
         sf.journal_add([{"kind": "power_plan", "was": GUID_BALANCED},
                         {"kind": "game_mode", "was": False, "to": True}])
         with mock.patch.object(sf, "active_power_plan", lambda: (GUID_HIGH, "High performance")), \
@@ -204,6 +205,10 @@ class UndoOfferClickTest(JournalBase):
             self.offer_from_live_state()
         with restore_calls(gm_ok=False) as calls:
             self.app.undo_last_session()
+        return calls
+
+    def test_a_click_that_fails_part_way_keeps_the_failed_item_on_offer(self):
+        calls = self.failed_click()
         self.assertEqual(calls, [("powercfg", "/setactive", GUID_BALANCED),
                                  ("game_mode", False)])
         self.assertEqual(self.app.notes[-1],
@@ -216,26 +221,25 @@ class UndoOfferClickTest(JournalBase):
         self.assertEqual(self.app.undo_lbl.text, "UNDO INCOMPLETE - CLICK TO RETRY")
 
     def test_clicking_again_after_a_failed_click_retries_only_the_leftover_item(self):
-        sf.journal_add([{"kind": "power_plan", "was": GUID_BALANCED},
-                        {"kind": "game_mode", "was": False, "to": True}])
-        with mock.patch.object(sf, "active_power_plan", lambda: (GUID_HIGH, "High performance")), \
-                mock.patch.object(sf, "game_mode_state", lambda: True):
-            self.offer_from_live_state()
-        with restore_calls(gm_ok=False):
-            self.app.undo_last_session()
+        self.assertEqual(self.failed_click(), [("powercfg", "/setactive", GUID_BALANCED),
+                                               ("game_mode", False)])
         leftover = self.journal()[0]
         self.assertEqual([i["kind"] for i in leftover["items"]], ["game_mode"])
         self.assertEqual(self.app.undo_lbl.text, "UNDO INCOMPLETE - CLICK TO RETRY")
+        # the offer points at the leftover record itself, not at the clicked original
+        self.assertIsNotNone(self.app.undo_entry)
+        self.assertEqual(self.app.undo_entry["id"], leftover["id"])
 
-        # the offer now points at the leftover record, so the second click rebuilds its undo
-        # from that item alone: no plan write, just the Game Mode value that failed
+        # the second click rebuilds its undo from that item alone: no plan write, just the
+        # Game Mode value that failed
         before = self.app._boost_gen
         with restore_calls() as calls:
             self.app.undo_last_session()
         self.assertEqual(calls, [("game_mode", False)])
-        self.assertGreater(self.app._boost_gen, before)   # superseded the first click
+        self.assertEqual(self.app._boost_gen, before + 1)   # superseded the first click
         self.assertEqual(self.journal(), [])
         self.assertIsNone(self.app.undo_entry)
+        self.assertIsNone(self.app.badges[-1])
         self.assertEqual(self.app.undo_lbl.text, "")
         self.assertEqual(self.app.notes[-1], "RESTORED GAME MODE")
         self.assertEqual(self.app._boost_active, 0)
