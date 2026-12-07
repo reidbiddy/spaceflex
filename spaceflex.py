@@ -1786,9 +1786,7 @@ class App(ctk.CTk):
         # self-firing profiles: the watcher thread reads only _watch, a plain snapshot, and
         # hands process names back through safe_after(). Profiles and toggles stay Tk-owned.
         self._watch = ()
-        self._auto_seen = set()
-        self._auto_pending = set()
-        self._auto_fired = set()
+        self._auto_seen = {}        # image name -> consecutive polls seen; 2 fires a profile
         self._auto_primed = False
 
         side = ctk.CTkFrame(self, width=210, corner_radius=0, fg_color=PANEL,
@@ -2706,62 +2704,55 @@ class App(ctk.CTk):
             if not watch:
                 continue
             try:
-                found, exes = self._poll_names({n for n, _p in watch}, {n for n, p in watch if p})
+                seen, exes = self._poll_names({n for n, _p in watch}, {n for n, p in watch if p})
             except Exception:
                 continue    # one psutil error must not end auto mode for the rest of the session
-            if not self.safe_after(lambda: self._watch_poll(found, exes)):
+            if not self.safe_after(lambda: self._watch_poll(seen, exes)):
                 return      # window gone: nothing left to fire, and nothing to undo
 
     @staticmethod
     def _poll_names(wanted, need_exe):
-        """Image names only on the hot path; an exe is read for the names that matched."""
-        found = {}
+        """Image names only on the hot path; an exe is read only for names that matched."""
+        seen, exes = set(), {}
         for p in psutil.process_iter(["name"]):
             name = (p.info.get("name") or "").lower()
-            if name in wanted:
-                found.setdefault(name, []).append(p.pid)
-        exes = {}
-        for name, pids in found.items():
-            if name not in need_exe:
+            if name not in wanted:
                 continue
-            for pid in pids:
+            seen.add(name)
+            if name in need_exe:
                 try:
-                    exe = (psutil.Process(pid).exe() or "").lower()
+                    exe = (psutil.Process(p.pid).exe() or "").lower()
                 except psutil.Error:
                     continue    # protected process: its image name has to do
                 exes.setdefault(name, set()).add(exe)
-        return found, exes
+        return seen, exes
 
-    def _watch_poll(self, found, exes):
+    def _watch_poll(self, seen, exes):
         """Apply at most one profile per poll, from a name seen in two consecutive polls."""
         if not (self._watch and self.watch_on.get() and self.access != "expired"):
-            self._auto_seen, self._auto_pending, self._auto_fired = set(), set(), set()
-            self._auto_primed = False
+            self._auto_seen, self._auto_primed = {}, False
             return
         paths = dict(self._watch)                 # image name -> game path, "" when unknown
         matched = set()
-        for name in paths.keys() & found.keys():
-            want, seen = paths[name], exes.get(name) or set()
-            if want and seen and want not in seen:
+        for name in paths.keys() & seen:
+            want, exes_seen = paths[name], exes.get(name) or set()
+            if want and exes_seen and want not in exes_seen:
                 continue        # same image name, another program: javaw.exe is every Java tool
             matched.add(name)
         if not self._auto_primed:
-            # whatever is already running when SpaceFlex starts is the baseline, not a launch
-            self._auto_primed = True
-            self._auto_seen, self._auto_pending = matched, set()
+            # whatever is already running when SpaceFlex starts is the baseline, not a launch: it
+            # starts at two sightings, so it can never reach the count that fires a profile
+            self._auto_seen, self._auto_primed = dict.fromkeys(matched, 2), True
             return
         if self._boost_active:
             # a boost is still applying its own tweaks; firing now would bump _boost_gen and cut
-            # it short. Leave the sighting pending so it fires once that boost is done.
+            # it short. The counts do not advance, so the sighting is still there when it ends.
             return
-        ready = (matched & self._auto_pending) - self._auto_fired
-        appeared = matched - self._auto_seen
-        self._auto_seen, self._auto_pending = matched, appeared
-        self._auto_fired &= matched                 # a game that exits may fire again
+        self._auto_seen = {name: self._auto_seen.get(name, 0) + 1 for name in matched}
+        ready = sorted(name for name, count in self._auto_seen.items() if count == 2)
         if not ready:
             return
-        name = sorted(ready)[0]                     # one per poll: two boosts would supersede
-        self._auto_fired.add(name)
+        name = ready[0]                             # one per poll: two boosts would supersede
         pf = next(pf for pf in self.profiles
                   if pf.get("auto") and pf["process"].strip().lower() == name)
         self.auto_activate(pf, named_only=bool(paths[name]) and not exes.get(name))

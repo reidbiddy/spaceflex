@@ -29,7 +29,7 @@ class FakeApp:
             for pf in profiles if pf.get("auto") and pf["process"].strip())
         self.watch_on = FakeToggle(watch)
         self.access = access
-        self._auto_seen, self._auto_pending, self._auto_fired = set(), set(), set()
+        self._auto_seen = {}
         self._auto_primed = False
         self._boost_active = 0
         self._boost_gen = 0
@@ -44,7 +44,7 @@ class FakeApp:
         self.auto_activate = types.MethodType(sf.App.auto_activate, self)
 
     def poll(self, names, exes=None):
-        sf.App._watch_poll(self, {n: [1] for n in names}, exes or {})
+        sf.App._watch_poll(self, set(names), exes or {})
         return self.boosts
 
     def fire(self, names=None, exes=None):
@@ -264,12 +264,12 @@ class WatchLoopTest(unittest.TestCase):
 
     def test_a_poll_hands_its_result_to_the_decision(self):
         app = self.LoopApp((("game.exe", ""),), iterations=1,
-                           results=[({"game.exe": [7]}, {"game.exe": {r"c:\g.exe"}})])
+                           results=[({"game.exe"}, {"game.exe": {r"c:\g.exe"}})])
         self.run_loop(app)
         self.assertEqual(app.polls, [({"game.exe"}, set())])
         self.assertEqual(len(app.dispatched), 1, "the decision runs through safe_after")
         app.dispatched[0]()
-        self.assertEqual(app.decided, [({"game.exe": [7]}, {"game.exe": {r"c:\g.exe"}})])
+        self.assertEqual(app.decided, [({"game.exe"}, {"game.exe": {r"c:\g.exe"}})])
 
     def test_only_profiles_with_a_path_ask_for_an_exe(self):
         app = self.LoopApp((("game.exe", ""), ("javaw.exe", r"c:\mc\javaw.exe")),
@@ -336,21 +336,21 @@ class PollNamesTest(unittest.TestCase):
         game = self.FakeProcess(10, "game.exe", r"C:\Games\Test\game.exe")
         other = self.FakeProcess(11, "notepad.exe", r"C:\Windows\notepad.exe")
         found, exes = self.run_poll([game, other], {"game.exe"}, {"game.exe"})
-        self.assertEqual(found, {"game.exe": [10]})
+        self.assertEqual(found, {"game.exe"})
         self.assertEqual(exes, {"game.exe": {r"c:\games\test\game.exe"}})
         self.assertFalse(other.exe_read, "an unrelated process must not be opened for its exe")
 
     def test_exe_is_read_only_for_names_that_need_it(self):
         name_only = self.FakeProcess(12, "game.exe", r"C:\Games\Test\game.exe")
         found, exes = self.run_poll([name_only], {"game.exe"}, set())
-        self.assertEqual(found, {"game.exe": [12]})
+        self.assertEqual(found, {"game.exe"})
         self.assertEqual(exes, {})
         self.assertFalse(name_only.exe_read, "a profile without a path needs no exe read")
 
     def test_a_protected_process_is_skipped_not_raised(self):
         locked = self.FakeProcess(13, "game.exe", error=self.FakeError())
         found, exes = self.run_poll([locked], {"game.exe"}, {"game.exe"})
-        self.assertEqual(found, {"game.exe": [13]})
+        self.assertEqual(found, {"game.exe"})
         self.assertEqual(exes, {})
 
 
