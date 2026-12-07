@@ -1206,18 +1206,71 @@ def load_base_scene(w, h):
     return make_scene(w, h), False
 
 
-def load_settings():
+def _settings_backup():
+    """Keep the last settings.json that parsed as settings.json.bak. Best effort."""
     try:
-        with open(SETTINGS_FILE, encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
+        with open(SETTINGS_FILE, "rb") as src, open(SETTINGS_FILE + ".bak", "wb") as dst:
+            dst.write(src.read())
+    except OSError:
+        pass
+
+
+def _quarantine_settings():
+    """Move an unreadable settings.json aside so the same bad file is not read every launch."""
+    try:
+        os.replace(SETTINGS_FILE, SETTINGS_FILE + ".bad")
+    except OSError:
+        pass
+
+
+def load_settings():
+    """Saved settings, the last good .bak when the live file is unreadable, else {}.
+
+    A settings.json that cannot be parsed is moved to settings.json.bad instead of being
+    read (and failing) again on every start; the .bad file keeps the bytes for inspection.
+    """
+    try:
+        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+    except FileNotFoundError:
+        return {}                   # no file is a normal first run, not a corrupted one
+    except (OSError, ValueError):
+        pass
+    _quarantine_settings()
+    try:
+        with open(SETTINGS_FILE + ".bak", "r", encoding="utf-8") as f:
+            backup = json.load(f)
+        if isinstance(backup, dict):
+            return backup
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def read_json_with_backup(path, ctor, default):
+    """Compatibility wrapper kept for the stale load_settings one-liner."""
+    return load_settings()
 
 
 def save_settings(data):
+    """Write settings.json atomically: a crash leaves the previous file, kept as .bak."""
     os.makedirs(CONFIG_DIR, exist_ok=True)
-    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    tmp = SETTINGS_FILE + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        _settings_backup()
+        os.replace(tmp, SETTINGS_FILE)
+    except BaseException:
+        try:
+            os.remove(tmp)              # leave nothing half-written for the next save
+        except OSError:
+            pass
+        raise
 
 
 # ------------------------------------------------------------ licensing
@@ -1722,6 +1775,10 @@ class App(ctk.CTk):
         # never takes it - that was what froze RESTORE during a boost.
         self._boost_gen = 0
         self._boost_lock = threading.Lock()
+        # how many boost workers are still applying their tweaks (Tk thread only). Counted, not
+        # a flag: RESTORE and a newer ACTIVATE bump _boost_gen, and a flag keyed on it would
+        # stay on after a cancelled worker and stop self-firing for the rest of the session.
+        self._boost_active = 0
         self.bench_cells = []
         self._closing = False
         self.settings = load_settings()
@@ -2340,9 +2397,14 @@ class App(ctk.CTk):
             self._journal_failed = self.journal_id is None
         self._boost_gen += 1                # supersede any boost still on the move
         gen = self._boost_gen
-        threading.Thread(target=self._boost_worker,
-                         args=(gen, plan, gm, close, launch, proc, gpu),
-                         daemon=True).start()
+        self._boost_active += 1
+        try:
+            threading.Thread(target=self._boost_worker,
+                             args=(gen, plan, gm, close, launch, proc, gpu),
+                             daemon=True).start()
+        except Exception:
+            self._boost_active -= 1     # the worker never runs, so no finish will ever arrive
+            raise
 
     def _boost_worker(self, gen, plan, gm, close, launch, proc, gpu):
         # powercfg, winreg and os.startfile can fail on a locked-down machine; anything
@@ -2353,8 +2415,12 @@ class App(ctk.CTk):
             self.safe_after(lambda: self.notify(
                 "BOOST FAILED PART WAY - SOME TWEAKS MAY NOT BE APPLIED"))
         finally:
+            self.safe_after(self._boost_done)
             self.safe_after(self.refresh_apps)
             self.safe_after(self.refresh_game_state)
+
+    def _boost_done(self):
+        self._boost_active = max(0, self._boost_active - 1)
 
     def _boost(self, gen, plan, gm, close, launch, proc, gpu):
         def live():
@@ -2679,6 +2745,10 @@ class App(ctk.CTk):
             # whatever is already running when SpaceFlex starts is the baseline, not a launch
             self._auto_primed = True
             self._auto_seen, self._auto_pending = matched, set()
+            return
+        if self._boost_active:
+            # a boost is still applying its own tweaks; firing now would bump _boost_gen and cut
+            # it short. Leave the sighting pending so it fires once that boost is done.
             return
         ready = (matched & self._auto_pending) - self._auto_fired
         appeared = matched - self._auto_seen

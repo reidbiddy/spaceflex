@@ -31,6 +31,12 @@ class FakeApp:
         self.access = access
         self._auto_seen, self._auto_pending, self._auto_fired = set(), set(), set()
         self._auto_primed = False
+        self._boost_active = 0
+        self._boost_gen = 0
+        self.prev_plan, self._gm_saved, self.journal_id = None, False, None
+        self._journal_failed = False
+        self._boost_done = types.MethodType(sf.App._boost_done, self)
+        self._boost_worker = lambda *a: None
         self.boosts = []
         self.notes = []
         self.start_boost = lambda *a, **kw: self.boosts.append((a, kw))
@@ -157,12 +163,52 @@ class SelfFiringTest(unittest.TestCase):
         app.fire(exes={"game.exe": {r"c:\games\test\game.exe"}})
         self.assertNotIn("GENERIC NAME", app.notes[0])
 
+    def test_an_auto_fire_waits_for_a_running_boost(self):
+        app = FakeApp([profile()])
+        app._boost_active = 1               # a manual ACTIVATE is still applying tweaks
+        app.poll(set())
+        app.poll({"game.exe"})
+        self.assertEqual(app.poll({"game.exe"}), [],
+                         "firing here would bump _boost_gen and cut the manual boost short")
+        app._boost_active = 0
+        app.poll({"game.exe"})
+        self.assertEqual(len(app.poll({"game.exe"})), 1,
+                         "the sighting must survive the boost, not be thrown away")
+
+    def test_an_auto_fire_resumes_after_the_boost_finishes(self):
+        app = FakeApp([profile()])
+        app.poll(set())
+        app.poll({"game.exe"})
+        app._boost_active = 1
+        app.poll({"game.exe"})             # deferred, still pending
+        app._boost_done()
+        app.poll({"game.exe"})
+        self.assertEqual(len(app.poll({"game.exe"})), 1)
+
     def test_two_games_are_not_applied_in_the_same_poll(self):
         app = FakeApp([profile(process="one.exe"), profile(name="Two", process="two.exe")])
         app.poll(set())
         app.poll({"one.exe", "two.exe"})
         self.assertEqual(len(app.poll({"one.exe", "two.exe"})), 1,
                          "two boosts at once would supersede one another")
+
+
+class BoostCounterTest(unittest.TestCase):
+    def test_start_boost_marks_a_boost_as_running(self):
+        app = FakeApp([profile()])
+        sf.App.start_boost(app, False, False, [], None, None, None)
+        self.assertEqual(app._boost_active, 1,
+                         "the guard is useless unless start_boost counts itself")
+
+    def test_each_finished_boost_releases_one_count(self):
+        app = FakeApp([profile()])
+        app._boost_active = 2               # two overlapping activations
+        sf.App._boost_done(app)
+        self.assertEqual(app._boost_active, 1, "one still running")
+        sf.App._boost_done(app)
+        self.assertEqual(app._boost_active, 0)
+        sf.App._boost_done(app)             # a stray late finish must not go negative
+        self.assertEqual(app._boost_active, 0)
 
 
 class PollNamesTest(unittest.TestCase):
