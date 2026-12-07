@@ -910,7 +910,7 @@ _log_lock = threading.Lock()
 _log_secrets = set()
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-PROFILE_RE = re.compile(r"(?i)([a-z]:[\\/]+users[\\/]+)[^\\/\s\"']+")
+PROFILE_RE = re.compile(r"(?i)([a-z]:[\\/]+users[\\/]+)[^\\/\r\n\"']+")
 
 
 def remember_secret(*values):
@@ -941,11 +941,10 @@ def redact(text):
             # through any of them, and a doubled backslash would dodge a plain replace
             for form in {value, value.replace("\\", "/"), value.replace("\\", "\\\\")}:
                 text = _replace_ci(text, form, tag)
-    text = PROFILE_RE.sub(r"\1<user>", text)     # any C:\Users\<name> the env did not cover
-    user = os.environ.get("USERNAME") or os.environ.get("USER")
-    if user and len(user) >= 3:
-        text = re.sub(rf"(?<![\w.-]){re.escape(user)}(?![\w.-])", "<user>", text,
-                      flags=re.IGNORECASE)
+    # any C:\Users\<name> the environment did not cover; the name may contain spaces
+    text = PROFILE_RE.sub(r"\1<user>", text)
+    # a bare username is deliberately not replaced: accounts called "Plan", "Admin" or
+    # "Game" would corrupt the action log, and every path that carries the name is gone
     return text
 
 
@@ -1913,9 +1912,11 @@ class App(ctk.CTk):
         self._boost_active = 0
         self.bench_cells = []
         self._closing = False
-        self._gpu_label = "UNKNOWN"          # last GPU probe answer, for the diagnostics copy
         self._diag_after = None
         self.settings = load_settings()
+        # the last probe answer, kept in settings so a crash before detection still reports
+        # the adapter the machine had last time
+        self._gpu_label = self.settings.get("gpu") or "UNKNOWN"
         self.trial_start, self.trial_seen = trial_anchor(self.settings)
         self.lic = load_license()
         self.access = self.compute_access()
@@ -2195,8 +2196,14 @@ class App(ctk.CTk):
             name = gpu_name()
         except Exception:
             name = "UNKNOWN"
-        self._gpu_label = name[:GPU_LABEL_MAX]
-        self.safe_after(lambda: self.gpu_lbl.configure(text=self._gpu_label))
+        self.safe_after(lambda: self._show_gpu(name[:GPU_LABEL_MAX]))
+
+    def _show_gpu(self, text):
+        self.gpu_lbl.configure(text=text)
+        self._gpu_label = text
+        if text != "UNKNOWN" and self.settings.get("gpu") != text:
+            self.settings["gpu"] = text
+            save_settings(self.settings)
 
     def _gpu_watchdog(self):
         # If detection somehow still has DETECTING... after ~5.2s, the probe budget
@@ -2563,7 +2570,9 @@ class App(ctk.CTk):
             # a failed write only costs that record, so it never blocks the activation
             self.journal_id = journal_add(items)
             self._journal_failed = self.journal_id is None
-        log_event(f"boost start plan={int(bool(plan))} gm={int(bool(gm))} close={len(close)}")
+        names = ", ".join(sorted(close)[:8])
+        log_event(f"boost start plan={int(bool(plan))} gm={int(bool(gm))} close={len(close)}"
+                  + (f" [{names}]" if names else ""))
         self._boost_gen += 1                # supersede any boost still on the move
         self._run_worker(self._boost_worker, self._boost_gen, plan, gm, close, launch, proc, gpu,
                          tries)
@@ -3251,10 +3260,14 @@ class App(ctk.CTk):
             self.clipboard_clear()
             self.clipboard_append(text)
         except tk.TclError:
-            self.diag_lbl.configure(text="CLIPBOARD UNAVAILABLE", text_color=ALERT)
+            self._flash_diag("CLIPBOARD UNAVAILABLE", ALERT)
             return
         log_event("diagnostics copied")
-        self.diag_lbl.configure(text="COPIED TO CLIPBOARD", text_color=ACCENT)
+        self._flash_diag("COPIED TO CLIPBOARD", ACCENT)
+
+    def _flash_diag(self, text, color):
+        """Show a temporary label on the link, then put it back even after a failure."""
+        self.diag_lbl.configure(text=text, text_color=color)
         if self._diag_after:
             try:
                 self.after_cancel(self._diag_after)
@@ -3408,12 +3421,14 @@ class App(ctk.CTk):
             return
         if ok:
             remember_secret(key, email)      # before any later breadcrumb can quote them
+            log_event("license activated")
             self.lic = {"key": key, "valid": True, "validated_at": time.time(), "email": email}
             save_license(self.lic)
             self.lic_status.configure(text="ACTIVATED" + (f" - {email}" if email else ""),
                                       text_color=ACCENT)
             self.lic_notice.configure(text="")
         else:
+            log_event("license rejected")
             if self.lic.get("key") == key:
                 self.lic = {}
                 save_license({})
@@ -3644,12 +3659,14 @@ class App(ctk.CTk):
     def _upd_done(self, info, err, manual):
         self._upd_busy = False
         if err:
+            log_event(f"update check failed: {err}")
             self.upd_lbl.configure(text="", text_color=ALERT)
             if manual:
                 messagebox.showinfo(APP_NAME, err)
             return
         self.update_info = info
         if version_tuple(info["version"]) > version_tuple(APP_VERSION):
+            log_event(f"update available: {info['version']}")
             if self.auto_update() and getattr(sys, "frozen", False):
                 self.upd_lbl.configure(text=f"UPDATING TO {info['version']}...", text_color=ACCENT)
                 self._begin_download(info)
@@ -3661,6 +3678,7 @@ class App(ctk.CTk):
                                     f"Version {info['version']} is available.\n\n"
                                     "Click the orange UPDATE label in the bottom bar to install it.")
         else:
+            log_event("update: up to date")
             self.upd_lbl.configure(text="UP TO DATE" if manual else "", text_color=MUTED)
             if manual:
                 messagebox.showinfo(APP_NAME, f"You are on the latest version ({APP_VERSION}).")
@@ -3903,6 +3921,7 @@ class App(ctk.CTk):
             msg += "   |   RECYCLE BIN NOT EMPTIED"
         if bin_unknown:
             msg += "   |   RECYCLE BIN SIZE UNKNOWN - NOT COUNTED"
+        log_event("clean: " + msg)
         self.safe_after(lambda: (self.clean_status.configure(text=msg), self.scan_btn.configure(state="normal")))
 
     # ---- background

@@ -71,10 +71,18 @@ class RedactTest(unittest.TestCase):
             out = sf.redact(r"opened C:\Users\Bob\file.txt")
         self.assertEqual(out, r"opened C:\Users\<user>\file.txt")
 
-    def test_bare_username_is_redacted(self):
-        out = sf.redact(f"owner {USER} ran it")
-        self.assertNotIn(USER, out)
-        self.assertIn("<user>", out)
+    def test_common_word_username_does_not_mangle_actions(self):
+        # a Windows account called "Plan" must not rewrite POWER PLAN OK
+        with mock.patch.dict(os.environ, {"USERNAME": "Plan"}):
+            text = sf.redact("POWER PLAN OK  GAME MODE ON")
+        self.assertEqual(text, "POWER PLAN OK  GAME MODE ON")
+
+    def test_profile_name_with_a_space_is_redacted(self):
+        blank = {"USERPROFILE": "", "APPDATA": "", "LOCALAPPDATA": "", "TEMP": "",
+                 "TMP": ""}
+        with mock.patch.dict(os.environ, blank):
+            out = sf.redact(r"opened C:\Users\John Smith\notes.txt")
+        self.assertEqual(out, r"opened C:\Users\<user>\notes.txt")
 
     def test_unrelated_text_is_untouched(self):
         text = "POWER PLAN OK  GAME MODE ON  2 PROCESSES CLOSED"
@@ -192,6 +200,69 @@ class CrashHookTest(LogFixture):
         self.assertIn("CRASH in scan: RuntimeError: worker boom", log)
         self.assertNotIn(USER, log)
         self.assertNotIn("Alice_Builds", log)
+
+
+class FakeLabel:
+    def __init__(self):
+        self.text = ""
+        self.color = None
+
+    def configure(self, **kw):
+        self.text = kw.get("text", self.text)
+        self.color = kw.get("text_color", self.color)
+
+
+class CopyDiagnosticsTest(unittest.TestCase):
+    def app(self, clipboard):
+        app = types.SimpleNamespace(diag_lbl=FakeLabel(), _gpu_label="RTX 4060",
+                                    _diag_after=None, after=lambda ms, cb: 7,
+                                    after_cancel=lambda handle: None, **clipboard)
+        app._flash_diag = lambda text, color: sf.App._flash_diag(app, text, color)
+        app._reset_diag_label = lambda: sf.App._reset_diag_label(app)
+        return app
+
+    def test_copy_puts_the_redacted_report_on_the_clipboard(self):
+        held = {}
+        app = self.app({"clipboard_clear": lambda: held.update(cleared=True),
+                        "clipboard_append": lambda text: held.update(text=text)})
+        with mock.patch.object(sf, "diagnostics_text", return_value="REPORT") as build, \
+                mock.patch.object(sf, "log_event") as logged:
+            sf.App.copy_diagnostics(app)
+        build.assert_called_once_with("RTX 4060")
+        self.assertTrue(held["cleared"])
+        self.assertEqual(held["text"], "REPORT")
+        logged.assert_called_once_with("diagnostics copied")
+        self.assertEqual(app.diag_lbl.text, "COPIED TO CLIPBOARD")
+        self.assertEqual(app._diag_after, 7)
+
+    def test_clipboard_failure_is_shown_and_then_resets(self):
+        def boom():
+            raise sf.tk.TclError("no clipboard")
+        app = self.app({"clipboard_clear": boom, "clipboard_append": lambda text: None})
+        sf.App.copy_diagnostics(app)
+        self.assertEqual(app.diag_lbl.text, "CLIPBOARD UNAVAILABLE")
+        self.assertEqual(app._diag_after, 7)      # the reset timer is still scheduled
+
+    def test_last_gpu_is_remembered_for_the_next_report(self):
+        app = types.SimpleNamespace(settings={}, gpu_lbl=FakeLabel(), _gpu_label="UNKNOWN")
+        with mock.patch.object(sf, "save_settings") as saved:
+            sf.App._show_gpu(app, "RTX 4060")
+        self.assertEqual(app._gpu_label, "RTX 4060")
+        self.assertEqual(app.gpu_lbl.text, "RTX 4060")
+        saved.assert_called_once_with({"gpu": "RTX 4060"})
+
+    def test_gpu_is_persisted_where_the_next_launch_reads_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            saved = (sf.CONFIG_DIR, sf.SETTINGS_FILE)
+            sf.CONFIG_DIR = folder
+            sf.SETTINGS_FILE = os.path.join(folder, "settings.json")
+            try:
+                app = types.SimpleNamespace(settings={}, gpu_lbl=FakeLabel(),
+                                            _gpu_label="UNKNOWN")
+                sf.App._show_gpu(app, "RX 7900 XTX")
+                self.assertEqual(sf.load_settings()["gpu"], "RX 7900 XTX")
+            finally:
+                sf.CONFIG_DIR, sf.SETTINGS_FILE = saved
 
 
 if __name__ == "__main__":
