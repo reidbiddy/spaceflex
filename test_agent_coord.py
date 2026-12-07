@@ -211,6 +211,21 @@ class LifecycleTest(CoordCase):
         with self.assertRaisesRegex(ac.CoordError, "is done"):
             ac.claim("a", "chat-2", now=1002)
 
+    def test_release_done_takes_the_board_lock_as_well(self):
+        self.write_board(make_task("a", ["release.py"]))
+        ac.claim("a", "chat-1", now=1000)
+        calls = []
+        real = ac._locked
+
+        def spy(path):
+            calls.append(Path(path).name)
+            return real(path)
+
+        with mock.patch.object(ac, "_locked", spy):
+            ac.release("a", "chat-1", done=True, now=1001)
+        self.assertIn(self.ledger.name, calls)
+        self.assertIn(self.board.name, calls)
+
     def test_releasing_someone_elses_claim_is_refused(self):
         self.write_board(make_task("a", ["release.py"]))
         ac.claim("a", "chat-1", now=1000)
@@ -327,30 +342,45 @@ class DirtyWorktreeTest(CoordCase):
 
 
 class DirtyGitTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="sf_git_")
+        self.root = Path(self.tmp.name)
+        try:
+            created = self.git("init")
+        except OSError:
+            self.skipTest("git is unavailable")
+        if created.returncode != 0:
+            self.skipTest("git init failed")
+        self.git("config", "user.email", "coord@example.test")
+        self.git("config", "user.name", "Coord Test")
+        (self.root / "tracked.py").write_text("one\n", encoding="utf-8")
+        self.git("add", "tracked.py")
+        self.git("commit", "-m", "init")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=str(self.root),
+                              capture_output=True, text=True)
+
     def test_modified_and_untracked_files_are_reported(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
+        (self.root / "tracked.py").write_text("two\n", encoding="utf-8")
+        (self.root / "new.py").write_text("new\n", encoding="utf-8")
+        dirty = ac._dirty_paths(self.root)
+        self.assertIn("tracked.py", dirty)
+        self.assertIn("new.py", dirty)
 
-            def git(*args):
-                return subprocess.run(["git", *args], cwd=folder,
-                                      capture_output=True, text=True)
+    def test_rename_reports_the_old_path_as_well(self):
+        self.git("mv", "tracked.py", "moved.py")
+        dirty = ac._dirty_paths(self.root)
+        self.assertIn("tracked.py", dirty, "the moved-away owner must see its file")
+        self.assertIn("moved.py", dirty)
 
-            try:
-                created = git("init")
-            except OSError:
-                self.skipTest("git is unavailable")
-            if created.returncode != 0:
-                self.skipTest("git init failed")
-            git("config", "user.email", "coord@example.test")
-            git("config", "user.name", "Coord Test")
-            (root / "tracked.py").write_text("one\n", encoding="utf-8")
-            git("add", "tracked.py")
-            git("commit", "-m", "init")
-            (root / "tracked.py").write_text("two\n", encoding="utf-8")
-            (root / "new.py").write_text("new\n", encoding="utf-8")
-            dirty = ac._dirty_paths(root)
-            self.assertIn("tracked.py", dirty)
-            self.assertIn("new.py", dirty)
+    def test_a_staged_only_change_is_dirty(self):
+        (self.root / "tracked.py").write_text("two\n", encoding="utf-8")
+        self.git("add", "tracked.py")
+        self.assertIn("tracked.py", ac._dirty_paths(self.root))
 
 
 class StatusTest(CoordCase):
@@ -383,6 +413,15 @@ class AddTaskTest(CoordCase):
         for bad in ("Display Page", "", "-bad", "bad_"):
             with self.assertRaisesRegex(ac.CoordError, "lowercase letters"):
                 ac.add_task(bad, "Title", "Goal.", ["release.py"], board_file=self.board)
+
+    def test_add_and_release_done_preserve_each_others_task(self):
+        self.write_board(make_task("a", ["release.py"]))
+        ac.claim("a", "chat-1", now=1000)
+        ac.add_task("b", "Second area", "Second goal.", ["test_release.py"],
+                    board_file=self.board)
+        ac.release("a", "chat-1", done=True, now=1001)
+        statuses = {task["id"]: task["status"] for task in ac.load_board(self.board)["tasks"]}
+        self.assertEqual(statuses, {"a": "done", "b": "open"})
 
     def test_add_requires_title_goal_and_files(self):
         self.write_board(make_task("a", ["release.py"]))
@@ -433,6 +472,14 @@ class CliTest(CoordCase):
         self.assertEqual(added.returncode, 0, added.stderr)
         self.assertIn("display-page", added.stdout)
         self.assertEqual(ac.load_board(self.board)["tasks"][-1]["id"], "display-page")
+
+    def test_claim_prints_the_assignment_prompt(self):
+        self.write_board(make_task("a", ["release.py"]))
+        claimed = self.run_cli("claim", "a", "--agent", "chat-cli")
+        self.assertEqual(claimed.returncode, 0, claimed.stderr)
+        self.assertIn("Goal: Improve a.", claimed.stdout)
+        self.assertIn("python test_agent_coord.py", claimed.stdout)
+        self.assertIn("python agent_coord.py check a --agent chat-cli", claimed.stdout)
 
     def test_conflicting_claim_exits_nonzero_with_a_reason(self):
         self.write_board(make_task("a", ["release.py"]),

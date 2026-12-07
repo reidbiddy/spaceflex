@@ -42,7 +42,10 @@ board and `.agent-claims.json` is the local ledger (ignored by git).
   same chat, so a reused label cannot hand two chats the same assignment.
 - If the request does not fit an area on the board, register it first with
   `python agent_coord.py add <id> --title ... --goal ... --files a,b [--symbols ...]
-  [--verify ...]`, then claim it. Do not squeeze a different area's files into a task.
+  [--verify ...]`, then claim it. `claim` prints the same full assignment prompt as
+  `next`, so a chat that knows its area takes `claim` instead of next's first queue item.
+  Do not squeeze a different area's files into a task. `add` is the only command that
+  writes the board without a claim; it appends one workstream and never edits source.
 - A workstream whose files already have uncommitted changes is refused (or skipped by
   `next`): those edits may belong to another chat. `--allow-dirty` adopts them only when
   the chat knows they are its own.

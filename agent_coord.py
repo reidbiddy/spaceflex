@@ -48,7 +48,7 @@ LEDGER_FILE = ".agent-claims.json"
 ENTRY_FILE = "spaceflex.py"          # the only file two claims may share, by function
 STATUSES = ("open", "done", "blocked")
 LOCK_STALE_SECONDS = 120             # an abandoned lock older than this is removed
-LOCK_TIMEOUT_SECONDS = 10
+LOCK_TIMEOUT_SECONDS = 30            # long enough for two short git checks under a claim
 
 
 class CoordError(Exception):
@@ -276,11 +276,12 @@ def _dirty_paths(repo_root):
     """Repo-relative files with uncommitted edits or untracked content (empty outside git)."""
     root = str(Path(repo_root))
     try:
-        diff = subprocess.run(["git", "diff", "--name-only", "-z", "HEAD"],
-                              cwd=root, capture_output=True, timeout=10)
+        # --no-renames: a moved-away file must show as deleted, or its old owner looks clean
+        diff = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", "HEAD"],
+                              cwd=root, capture_output=True, timeout=5)
         untracked = subprocess.run(
             ["git", "ls-files", "--others", "--exclude-standard", "-z"],
-            cwd=root, capture_output=True, timeout=10)
+            cwd=root, capture_output=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return set()
     if diff.returncode != 0 or untracked.returncode != 0:
@@ -417,9 +418,12 @@ def release(task_id, agent, done=False, board_file=None, ledger_file=None, now=N
         claims.remove(found)
         _write_json(ledger, {"version": 1, "claims": claims})
         if done:
-            board_data = load_board(board)
-            _find_task(board_data, task_id)["status"] = "done"
-            _write_json(board, board_data)
+            # the board has its own lock (shared with add_task); taking only the ledger
+            # lock here used to lose a workstream registered at the same moment
+            with _locked(board):
+                board_data = load_board(board)
+                _find_task(board_data, task_id)["status"] = "done"
+                _write_json(board, board_data)
         return found
 
 
@@ -515,9 +519,9 @@ def next_assignment(agent, board_file=None, ledger_file=None, now=None,
             claims.append(candidate)
             _write_json(ledger, {"version": 1, "claims": claims})
             return candidate, task, claims, False
-        message = ("no unclaimed workstream is available; every open task is claimed. "
-                   "Run status, release finished work, or register an area with `add` "
-                   "— do not start a duplicate task")
+        message = ("no unclaimed workstream is available; open tasks are claimed and the "
+                   "rest are done or blocked. Run status, release finished work, or "
+                   "register an area with `add` — do not start a duplicate task")
         if dirty_blocked:
             message += (" Uncommitted files block: " + "; ".join(dirty_blocked)
                         + ". Use --allow-dirty only if those changes are yours")
@@ -722,9 +726,11 @@ def main(argv=None):
                 print("agent_coord: resuming this label's existing claim", file=sys.stderr)
             print(prompt_for(found, task, claims))
         elif args.command == "claim":
-            found, task, _claims = claim(args.task, args.agent,
-                                         allow_dirty=args.allow_dirty)
-            print(f"claimed '{task['id']}' for {args.agent} (claim {found['claim']})")
+            found, task, claims = claim(args.task, args.agent,
+                                        allow_dirty=args.allow_dirty)
+            print(f"claimed '{task['id']}' for {args.agent} (claim {found['claim']})",
+                  file=sys.stderr)
+            print(prompt_for(found, task, claims))
         elif args.command == "add":
             task = add_task(args.task, args.title, args.goal, args.files,
                             args.symbols, args.verify)
