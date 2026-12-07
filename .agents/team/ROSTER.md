@@ -31,6 +31,14 @@ there.
 | Auditor | built-in `freebuff-auditor` | no | demanding review of a finished change |
 | Researcher | built-in `researcher-web` | no | outside facts and docs |
 
+## When to spawn
+
+- **Security**: any change to licensing, the updater, config files, secrets or a release.
+- **Performance**: any change to a scan, worker, timer, startup path or page refresh.
+- **QA**: before committing a behavior change, after any bug fix, and always for the money
+  path.
+- **Builder**: any feature or fix that changes `spaceflex.py`.
+
 ## Dispatch rules
 
 1. **One coordinator.** Only this chat stages, commits, pushes or publishes. Subagents report

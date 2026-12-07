@@ -12,7 +12,7 @@ any check that runs on the user's machine can be patched. "Uncrackable" is not a
 this app can have. The honest goal is narrower: no ten-second file edit grants premium, and
 a substituted update cannot install silently.
 
-## What exists today
+## What exists today (2026-12-07 - re-verify against the code before relying on it)
 
 - `LICENSE_CONFIG`: blank `product_id`/`product_permalink` means an unrestricted developer
   build. `dev_tools` must stay `False` in anything sold (`RELEASING.md` says so).

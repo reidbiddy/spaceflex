@@ -43,13 +43,11 @@ checkout.
 brief template; read it before spawning. The project skill
 `.agents/skills/spaceflex-team/SKILL.md` points there too. This chat spawns a fixed agent
 set, not repository agent definitions, so a role is a brief handed to
-`freebuff-projects-subagent`, not a `.ts` file. The four bullets below are a load-bearing
-summary; ROSTER wins on detail.
+`freebuff-projects-subagent`, not a `.ts` file.
 
-- Only the coordinator stages, commits, pushes or publishes; subagents report back.
-- One owner per file; read-only reviews may run in parallel, writers get disjoint files.
-- No subagent changes `LICENSE_CONFIG` or ships a secret.
-- Project skills load at session start, so pass role file paths in this session.
+Only the coordinator stages, commits, pushes or publishes. No subagent changes
+`LICENSE_CONFIG`, ships a secret, or runs a release. Project skills load at session start,
+so pass role file paths in this session.
 
 ## Build
 

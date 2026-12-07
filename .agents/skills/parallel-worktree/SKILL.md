@@ -8,7 +8,8 @@ metadata:
 # Retired: use `spaceflex-team`
 
 Kept only so an old name lookup lands somewhere safe. Do not follow cached copies of the
-old text.
+old text. Delete this file once a fresh session resolves `spaceflex-team` and no cached
+`parallel-worktree` text appears.
 
 - SpaceFlex work runs from **one chat**, and that chat edits the **main checkout**. Do not
   stop and ask for Worktree mode.

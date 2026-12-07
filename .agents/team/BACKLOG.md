@@ -10,8 +10,10 @@ coordinator promotes an item to a task, assigns one owner, and removes it when s
    `validated_at` that is not in the future. A non-numeric value currently raises inside the
    Tk callback and skips the recheck, so `load_license()` must type-check before use.
    **Migration matters:** `load_license()` accepts unsigned records today, so rejecting them
-   outright would downgrade every existing buyer. Accept a legacy record once, require a
-   successful online verify, then rewrite it in the signed form; keep a bounded offline case.
+   outright would downgrade every existing buyer. Accept the old unsigned record for at most
+   `recheck_days` from `validated_at`, require one successful online verify, then rewrite it
+   in the signed form; a hardware change requires the same verify. An offline buyer past the
+   bound keeps trial access until the next online launch. The owner sets that bound.
    Closes the seconds-long edit, the permanently disabled recheck and the crash skip. Does
    not stop bytecode patching, key sharing, trial reset or update substitution.
 2. **P2 - seat binding.** `verify_license()` sends `increment_uses_count: "false"` and the
