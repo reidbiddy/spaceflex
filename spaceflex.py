@@ -1524,6 +1524,7 @@ LICENSE_CONFIG = {
 LICENSE_SIG_KEY = b"sf-license-v1-4f1c9a7e2b8d6350"
 LICENSE_RECORD_VERSION = 1
 LEGACY_LICENSE_DAYS = 30       # an unsigned record from an older build verifies within this
+LEGACY_LICENSE_UNTIL = 1814313600   # 2027-06-30 UTC: no unsigned record works after this
 LICENSE_CLOCK_SKEW = 300       # a timestamp this far ahead is a clock problem, not a license
 PREMIUM_PAGES = {"GAME MODE", "PROFILES", "DISPLAY", "DISK", "BACKGROUND"}
 LICENSE_FILE = os.path.join(CONFIG_DIR, "license.json")
@@ -1644,7 +1645,11 @@ def _license_payload(data):
         stamp = int(float(data.get("validated_at") or 0))
     except (TypeError, ValueError, OverflowError):
         stamp = 0
-    return {"v": LICENSE_RECORD_VERSION,
+    try:
+        version = int(data.get("v") or LICENSE_RECORD_VERSION)
+    except (TypeError, ValueError, OverflowError):
+        version = LICENSE_RECORD_VERSION
+    return {"v": version,
             "key": str(data.get("key") or ""),
             "email": str(data.get("email") or ""),
             "valid": bool(data.get("valid")),
@@ -1681,17 +1686,18 @@ def load_license():
     except (TypeError, ValueError, OverflowError):
         stamp_ok = False
     data["validated_at"] = int(stamp) if stamp_ok else 0
+    has_sig = "sig" in data
     sig = data.pop("sig", None)
-    signed = isinstance(sig, str) and hmac.compare_digest(sig, _license_sig(data))
-    if isinstance(sig, str) and not signed:
-        return {}           # tampered: do not keep the key, do not trust the record
+    signed = has_sig and isinstance(sig, str) and hmac.compare_digest(sig, _license_sig(data))
+    if has_sig and not signed:
+        return {}           # tampered: a present signature must be a matching string
     now = int(time.time())
     if (not stamp_ok or data["validated_at"] < 1000000000
             or data["validated_at"] > now + LICENSE_CLOCK_SKEW):
         data["validated_at"] = 0
         data["valid"] = False
     data["_signed"] = signed
-    data["_legacy"] = not isinstance(sig, str)
+    data["_legacy"] = not has_sig
     return data
 
 
@@ -1711,6 +1717,20 @@ def save_license(data):
         pass
 
 
+def _mark_license_signed(data):
+    """The file on disk was just written signed; keep the loaded record in step."""
+    data["_signed"], data["_legacy"] = True, False
+
+
+def clear_license():
+    """Delete license.json and every sibling copy, so a removed key cannot come back."""
+    for suffix in ("", ".bak", ".tmp", ".bad"):
+        try:
+            os.remove(LICENSE_FILE + suffix)
+        except OSError:
+            pass
+
+
 def license_trusted(data):
     """Whether a loaded record may grant premium right now.
 
@@ -1724,8 +1744,11 @@ def license_trusted(data):
         return True
     if not data.get("_legacy"):
         return False
+    now = time.time()
+    if now > LEGACY_LICENSE_UNTIL:
+        return False
     stamp = data.get("validated_at") or 0
-    return 0 < stamp and (time.time() - stamp) <= LEGACY_LICENSE_DAYS * 86400
+    return 0 < stamp and (now - stamp) <= LEGACY_LICENSE_DAYS * 86400
 
 
 def verify_license(key):
@@ -3681,8 +3704,9 @@ class App(ctk.CTk):
             remember_secret(key, email)      # before any later breadcrumb can quote them
             log_event("license activated")
             self.lic = {"key": key, "valid": True, "validated_at": int(time.time()),
-                        "email": email, "_signed": True, "_legacy": False}
+                        "email": email}
             save_license(self.lic)
+            _mark_license_signed(self.lic)
             self.lic_status.configure(text="ACTIVATED" + (f" - {email}" if email else ""),
                                       text_color=ACCENT)
             self.lic_notice.configure(text="")
@@ -3690,7 +3714,7 @@ class App(ctk.CTk):
             log_event("license rejected")
             if self.lic.get("key") == key:
                 self.lic = {}
-                save_license({})
+                clear_license()
             self.lic_status.configure(text=msg, text_color=ALERT)
         self.refresh_access()
 
@@ -3700,7 +3724,7 @@ class App(ctk.CTk):
         if not messagebox.askyesno(APP_NAME, "Remove the license key from this PC?"):
             return
         self.lic = {}
-        save_license({})
+        clear_license()
         self.lic_entry.delete(0, "end")
         self.lic_status.configure(text="KEY REMOVED", text_color=MUTED)
         self.lic_notice.configure(text="")
@@ -3883,11 +3907,11 @@ class App(ctk.CTk):
             if email:
                 self.lic["email"] = email
             save_license(self.lic)
-            self.lic["_signed"], self.lic["_legacy"] = True, False
+            _mark_license_signed(self.lic)
         elif ok is False:
             self.lic["valid"] = False
             save_license(self.lic)
-            self.lic["_signed"], self.lic["_legacy"] = True, False
+            _mark_license_signed(self.lic)
         else:
             return          # offline - keep trusting the last known good state
         self.refresh_access()

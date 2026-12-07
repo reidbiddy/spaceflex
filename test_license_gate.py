@@ -54,15 +54,33 @@ for _name in ("compute_access", "trial_days_left", "check_license", "_check_work
     setattr(LicenseApp, _name, getattr(sf.App, _name))
 
 
+class RemoveLicenseApp:
+    """The real remove_license() with labels and a refresh counter standing in for Tk."""
+
+    def __init__(self, lic):
+        self.lic = lic
+        self.lic_entry = mock.Mock()
+        self.lic_status = mock.Mock()
+        self.lic_notice = mock.Mock()
+        self.refreshed = 0
+
+    def refresh_access(self):
+        self.refreshed += 1
+
+
+RemoveLicenseApp.remove_license = sf.App.remove_license
+
+
 class LicenseGateTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="sf_license_")
         self.addCleanup(shutil.rmtree, self.dir, True)
+        self.clock = FrozenClock()
         patches = [
             mock.patch.object(sf, "CONFIG_DIR", self.dir),
             mock.patch.object(sf, "LICENSE_FILE", os.path.join(self.dir, "license.json")),
             mock.patch.object(sf, "threading", InlineThreading(threading)),
-            mock.patch.object(sf, "time", FrozenClock()),
+            mock.patch.object(sf, "time", self.clock),
             mock.patch.dict(sf.LICENSE_CONFIG, {
                 "product_id": "test-product",
                 "product_permalink": "",
@@ -144,6 +162,18 @@ class LicenseGateTest(unittest.TestCase):
         self.write_license({"key": "K", "valid": True, "validated_at": NOW, "sig": "0" * 64})
         self.assertEqual(sf.load_license(), {})
 
+    def test_a_non_string_signature_is_tampering_not_legacy(self):
+        for bad in (0, None, {}, [], True):
+            self.write_license({"key": "K", "valid": True, "validated_at": NOW, "sig": bad})
+            self.assertEqual(sf.load_license(), {}, repr(bad))
+
+    def test_the_record_version_is_signed(self):
+        sf.save_license({"key": "K", "valid": True, "validated_at": NOW})
+        raw = self.read_license()
+        raw["v"] = sf.LICENSE_RECORD_VERSION + 1
+        self.write_license(raw)
+        self.assertEqual(sf.load_license(), {})
+
     def test_a_legacy_record_inside_the_window_works_then_verifies_once(self):
         self.write_license({"key": "OLD-KEY", "valid": True, "validated_at": NOW - 86400,
                             "email": "old@example.com"})
@@ -174,6 +204,16 @@ class LicenseGateTest(unittest.TestCase):
         app.check_license()
         self.assertEqual(calls, ["OLD"])
         self.assertEqual(app.compute_access(), "licensed")
+
+    def test_legacy_records_stop_working_after_the_fixed_cutoff(self):
+        self.clock.now = sf.LEGACY_LICENSE_UNTIL + 1
+        self.write_license({"key": "OLD", "valid": True, "validated_at": NOW})
+        app = LicenseApp(sf.load_license())
+        self.assertNotEqual(app.compute_access(), "licensed")
+        calls = self.stub_verify(True)
+        app.check_license()
+        self.assertEqual(calls, ["OLD"])
+        self.assertEqual(app.compute_access(), "licensed", "one online check recovers it")
 
     def test_offline_keeps_a_legacy_record_working_inside_the_window(self):
         self.write_license({"key": "OLD", "valid": True, "validated_at": NOW - 86400})
@@ -233,6 +273,29 @@ class LicenseGateTest(unittest.TestCase):
     def test_test_keys_stay_blocked_without_dev_tools(self):
         sf.save_license({"key": "TEST-AAAA", "valid": True, "validated_at": NOW})
         self.assertNotEqual(LicenseApp(sf.load_license()).compute_access(), "licensed")
+
+    def test_clearing_a_license_removes_the_backup_so_it_cannot_resurrect(self):
+        sf.save_license({"key": "KEY-1", "valid": True, "validated_at": NOW})
+        sf.save_license({"key": "KEY-2", "valid": True, "validated_at": NOW})
+        self.assertTrue(os.path.exists(sf.LICENSE_FILE + ".bak"))
+        sf.clear_license()
+        self.assertFalse(os.path.exists(sf.LICENSE_FILE))
+        self.assertFalse(os.path.exists(sf.LICENSE_FILE + ".bak"))
+        with open(sf.LICENSE_FILE, "w", encoding="utf-8") as f:
+            f.write("not json")
+        self.assertEqual(sf.load_license(), {})
+
+    def test_remove_license_deletes_every_copy(self):
+        sf.save_license({"key": "KEY-1", "valid": True, "validated_at": NOW})
+        sf.save_license({"key": "KEY-2", "valid": True, "validated_at": NOW})
+        app = RemoveLicenseApp(sf.load_license())
+        with mock.patch.object(sf.messagebox, "askyesno", lambda *a, **k: True):
+            app.remove_license()
+        self.assertEqual(sf.load_license(), {})
+        self.assertFalse(os.path.exists(sf.LICENSE_FILE))
+        self.assertFalse(os.path.exists(sf.LICENSE_FILE + ".bak"))
+        app.lic_entry.delete.assert_called_once_with(0, "end")
+        self.assertEqual(app.refreshed, 1)
 
     def test_load_license_never_raises_on_junk(self):
         for junk in ("not json", "[]", "null", '{"validated_at": {}}'):

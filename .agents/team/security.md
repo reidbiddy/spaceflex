@@ -9,8 +9,9 @@ impossible.
 State this in every report: SpaceFlex is a PyInstaller onefile Python app. The archive can
 be unpacked, the bytecode decompiles to near-source, `license.json` is a local JSON file, and
 any check that runs on the user's machine can be patched. "Uncrackable" is not a property
-this app can have. The honest goal is narrower: no ten-second file edit grants premium, and
-a substituted update cannot install silently.
+this app can have. The honest goal is narrower: after the migration cutoff, no ten-second
+file edit grants premium; during the migration window an unsigned record is still trusted by
+design, and a substituted update cannot install silently.
 
 ## What exists today (2026-12-07 - re-verify against the code before relying on it)
 
@@ -20,13 +21,17 @@ a substituted update cannot install silently.
   (refunded/charged back/ended subscription), and offline (`None`, which never wipes a paid
   license).
 - `load_license()` / `save_license()`: the record is HMAC-SHA256 signed over key, email,
-  valid, `validated_at` and a schema version. A signature that does not match is discarded.
-  A non-numeric, ancient or future `validated_at` is zeroed and `valid` is forced False, so
-  the recheck runs instead of being skipped.
+  valid, `validated_at` and a schema version. Only an absent `sig` is legacy; a present but
+  non-string or non-matching signature is discarded. A non-numeric, ancient or future
+  `validated_at` is zeroed and `valid` is forced False, so the recheck runs instead of being
+  skipped.
 - `compute_access()` trusts a signed record, or an unsigned record from an older build for
-  `LEGACY_LICENSE_DAYS` (30) after its last validation. `check_license()` rechecks a signed
-  record after `recheck_days` (7), verifies a legacy record at every launch until one
-  succeeds, and keeps trusting the last good state while offline.
+  `LEGACY_LICENSE_DAYS` (30) after its last validation, and never after
+  `LEGACY_LICENSE_UNTIL` (2027-06-30). `check_license()` rechecks a signed record after
+  `recheck_days` (7), verifies a legacy record at every launch until one succeeds, and keeps
+  trusting the last good state while offline.
+- `clear_license()` deletes `license.json` and its `.bak`/`.tmp`/`.bad` siblings, so a
+  removed key cannot return from a backup after file corruption.
 - Trial anchors: HKCU `Software\SpaceFlex` (`start`, `seen`) and `settings.json`
   `first_run`. Deleting both restarts the trial - a documented floor, because there is no
   server to ask.
@@ -38,10 +43,12 @@ a substituted update cannot install silently.
 
 ## Attack ladder, cheapest first
 
-1. **Edit `license.json`.** The record is signed over its fields, a wrong signature is
-   dropped, and a forged future `validated_at` is zeroed and forced to recheck, so the
-   seconds-long edit no longer works. A patcher who unpacks the exe and recomputes the HMAC
-   with the embedded key still wins; that is the next cost tier, not a regression.
+1. **Edit `license.json`.** Outside the migration window the record is signed over its
+   fields, a present but non-matching signature (including a number or null) is dropped, and
+   a forged future `validated_at` is zeroed and forced to recheck. During the migration
+   window an unsigned record with a fresh timestamp is still trusted - that is the price of
+   not locking buyers out - and it ends at `LEGACY_LICENSE_UNTIL`. A patcher who unpacks the
+   exe and recomputes the HMAC with the embedded key still wins; that is the next cost tier.
 2. **Share one key across installs.** `verify_license()` sends
    `increment_uses_count: "false"`, and the stored record is bound to no machine and no seat.
    Copying `license.json`, or pasting the same key on ten PCs, leaves every install licensed.
