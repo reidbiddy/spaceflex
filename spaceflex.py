@@ -2643,19 +2643,20 @@ class App(ctk.CTk):
         log_event("boost: " + text)
         self.safe_after(lambda: self.notify(text))
         if proc and live():
-            # up to tries x 2 s for the game to appear: 45 for a LAUNCH (~90 s, the game is
-            # still starting), 3 for a self-fired profile, so a protected game cannot hold
-            # the in-flight guard and defer every other profile's fire
-            for _ in range(tries):
+            # (tries - 1) sleeps of 2 s between attempts: 45 for a LAUNCH (~88 s, the game may
+            # still be starting), 3 for a self-fired profile (~4 s), so a protected game cannot
+            # hold the in-flight guard and defer every other profile's fire
+            for attempt in range(tries):
                 if not live():
                     break
                 if set_priority(proc):
                     done = text + f"  {proc.upper()} -> HIGH PRIORITY"
                     self.safe_after(lambda: self.notify(done))
                     break
-                time.sleep(2)
+                if attempt < tries - 1:         # no trailing sleep before reporting the miss
+                    time.sleep(2)
             else:
-                miss = text + "  PRIORITY NOT SET (GAME NOT FOUND OR PROTECTED)"
+                miss = text + "  PRIORITY NOT SET (PROTECTED OR NOT READY)"
                 self.safe_after(lambda: self.notify(miss))
 
     # ---- profiles
@@ -2863,7 +2864,7 @@ class App(ctk.CTk):
 
     # ---- self-firing profiles
     AUTO_POLL = 4.0             # seconds between image-name polls while self-firing is armed
-    AUTO_PRIORITY_TRIES = 3     # ~6 s: the game is already running, so no 90 s wait
+    AUTO_PRIORITY_TRIES = 3     # ~4 s: the game is already running, so no 90 s wait
 
     def _armed_profiles(self):
         """The one definition of an armed profile: auto on and a process name to match."""

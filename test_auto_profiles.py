@@ -263,28 +263,44 @@ class PriorityWaitTest(unittest.TestCase):
         app = FakeApp([profile(boost=True)])
         app.safe_after = lambda fn: (fn(), True)[1]
         app.show_bench = lambda *a: None
-        attempts = []
+        attempts, sleeps = [], []
         saved = (sf.snapshot, sf.set_priority, sf.close_processes, sf.time, sf.log_event)
         sf.snapshot = lambda: {"free": 1, "cpu": 1, "procs": 1}
         sf.set_priority = lambda name: attempts.append(name) or False
         sf.close_processes = lambda names: 0
-        sf.time = types.SimpleNamespace(sleep=lambda s: None)
+        sf.time = types.SimpleNamespace(sleep=sleeps.append)
         sf.log_event = lambda *a, **kw: None
         try:
             sf.App._boost(app, 0, False, False, [], None, "game.exe", None, 2)
         finally:
             sf.snapshot, sf.set_priority, sf.close_processes, sf.time, sf.log_event = saved
         self.assertEqual(len(attempts), 2, "the wait must stop at its try limit, not run 45 times")
+        self.assertEqual(sleeps, [3, 2], "3 s of bench, then one gap: no sleep after the last try")
         self.assertIn("PRIORITY NOT SET", app.notes[-1])
+        self.assertIn("PROTECTED OR NOT READY", app.notes[-1],
+                      "'not found' is the wrong thing to say about a game just seen running")
 
     def test_a_manual_launch_keeps_the_long_wait(self):
+        # the real start_boost and launch_profile, so the default is what the worker sees
         app = FakeApp([profile(plan=False, close=[], boost=True)])
-        types.MethodType(sf.App.launch_profile, app)(app.profiles[0])
-        args, kw = app.boosts[0]
-        self.assertEqual(len(args), 6, "LAUNCH passes no try limit of its own")
-        self.assertNotIn("tries", kw)
-        self.assertEqual(sf.App.start_boost.__defaults__[-1], 45,
-                         "the default is the 45-try / ~90 s wait a still-starting game needs")
+        passed = []
+        app.start_boost = types.MethodType(sf.App.start_boost, app)
+        app._boost_worker = lambda *a: passed.append(a)
+        saved = sf.log_event
+        sf.log_event = lambda *a, **kw: None
+        try:
+            types.MethodType(sf.App.launch_profile, app)(app.profiles[0])
+        finally:
+            sf.log_event = saved
+        for _ in range(100):                 # the worker runs on its own thread
+            if passed:
+                break
+            threading.Event().wait(0.01)
+        self.assertTrue(passed, "LAUNCH never started a worker")
+        self.assertEqual(passed[0][-1], 45,
+                         "LAUNCH waits the full 45 tries for a game that is still starting")
+        self.assertEqual(passed[0][1:4], (False, False, []),
+                         "LAUNCH still passes plan, game mode and its close list")
 
 
 class BoostCounterTest(unittest.TestCase):
