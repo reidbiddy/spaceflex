@@ -14,6 +14,18 @@ These items were the focus of the rewrite. Each is now addressed in code, so the
 
 ## Fixed since this pass
 
+- **Crash recovery and the journal's limits are covered by tests.** `test_crash_recovery.py`
+  drives the real `_pending_undo_scan`, `_pending_undo_done` and `check_pending_undo` with
+  the live plan and Game Mode value faked and `JOURNAL_FILE` pointed at a temp file, so the
+  startup offer is exercised without reading or writing the machine. It pins: an offer
+  (`LAST SESSION LEFT TWEAKS ON - CLICK TO UNDO`) when either the plan or the Game Mode
+  value still differs from the record, including a Game Mode-only difference while the plan
+  already matches; the record dropped and the offer cleared when both already match; no
+  offer for an empty journal; the scan reading the newest entry plus the live state; and
+  `check_pending_undo` handing that scan and `_pending_undo_done` to `background_scan("undo",
+  ...)`. `journal_add` is tested to prune entries older than `JOURNAL_DAYS` and to keep only
+  the newest `JOURNAL_MAX`, oldest first, and `load_journal` returns [] or skips non-dict
+  entries instead of raising on a corrupt file.
 - **The journal and the ACTIVATE/RESTORE ordering are covered by tests.**
   `test_undo_journal.py` runs `start_boost`, `_boost`, `_restore_worker` and `restore()`
   against a stand-in object with `powercfg`, the Game Mode write, the process scan and the
