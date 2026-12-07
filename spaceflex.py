@@ -508,7 +508,7 @@ GENERIC_NAMES = {"javaw.exe", "java.exe", "python.exe", "pythonw.exe"}
 # ---- single instance
 # journal.json and profiles.json are whole-file rewrites built from a read, so the autostart
 # copy and a manual launch can each write over the other's records. One named mutex per login
-# session keeps a second copy from starting at all; it wakes the copy already running instead.
+# session keeps a second copy from starting at all; a manual launch is told why nothing opened.
 INSTANCE_MUTEX = None
 ERROR_ALREADY_EXISTS = 183
 
