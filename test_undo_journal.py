@@ -55,6 +55,8 @@ class FakeApp(sf.App):
         self._journal_failed = False
         self._boost_lock = threading.RLock()
         self.game_status = FakeLabel()
+        self.undo_lbl = FakeLabel()
+        self.undo_entry = None
         self.notes = []
         self.badges = []
         self.bench = []
@@ -67,6 +69,9 @@ class FakeApp(sf.App):
         self.notes.append(text)
 
     def undo_badge(self, entry, text="UNDO INCOMPLETE - CLICK TO RETRY"):
+        # mirrors App.undo_badge: the offer label is what a click reads, so keep it in step
+        self.undo_entry = entry
+        self.undo_lbl.configure(text=text if entry else "", text_color=sf.ACCENT)
         self.badges.append(entry)
 
     def show_bench(self, before, after):

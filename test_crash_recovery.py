@@ -8,6 +8,8 @@ or written.
 import json
 import time
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 import spaceflex as sf
 from test_undo_journal import GUID_BALANCED, JournalBase
@@ -111,6 +113,68 @@ class CrashRecoveryTest(JournalBase):
         with open(sf.JOURNAL_FILE, "w", encoding="utf-8") as f:
             json.dump([{"id": "keep"}, "junk", 3, None], f)
         self.assertEqual([e["id"] for e in sf.load_journal()], ["keep"])
+
+
+class UndoOfferClickTest(JournalBase):
+    """Clicking the offer: undo_last_session rebuilds the undo from the record it was given."""
+
+    def offer_from_live_state(self):
+        """What the startup scan hands _pending_undo_done for the newest record."""
+        self.app._pending_undo_done(sf.App._pending_undo_scan())
+
+    def test_click_restores_the_newest_record_and_clears_it(self):
+        older = sf.journal_add([{"kind": "power_plan", "was": GUID_HIGH}])
+        newest = sf.journal_add([{"kind": "power_plan", "was": GUID_BALANCED},
+                                 {"kind": "game_mode", "was": False, "to": True}])
+        # Windows is still where the crashed ACTIVATE left it: High Performance, Game Mode on
+        with mock.patch.object(sf, "active_power_plan", lambda: (GUID_HIGH, "High performance")), \
+                mock.patch.object(sf, "game_mode_state", lambda: True):
+            self.offer_from_live_state()
+        self.assertEqual(self.app.undo_entry["id"], newest)
+        self.assertEqual(self.app.undo_lbl.text, "LAST SESSION LEFT TWEAKS ON - CLICK TO UNDO")
+
+        calls = []
+        with mock.patch.object(sf, "powercfg",
+                               lambda *a: calls.append(a) or SimpleNamespace(returncode=0)), \
+                mock.patch.object(sf, "set_windows_game_mode",
+                                 lambda v: calls.append(("gm", v)) or True):
+            before = self.app._boost_gen
+            self.app.undo_last_session()
+
+        # both values come out of the offered record, not from anything remembered in memory
+        self.assertEqual(calls, [("/setactive", GUID_BALANCED), ("gm", False)])
+        self.assertGreater(self.app._boost_gen, before)
+        self.assertEqual(self.app.notes[-1], "RESTORED POWER PLAN   |   RESTORED GAME MODE")
+        self.assertEqual(self.app.undo_lbl.text, "")
+        self.assertIsNone(self.app.undo_entry)
+        self.assertIsNone(self.app.badges[-1])
+        # only the clicked record is gone; the older pending session is still on the books
+        self.assertEqual([e["id"] for e in sf.load_journal()], [older])
+
+    def test_a_record_with_no_previous_game_mode_value_deletes_it(self):
+        entry_id = sf.journal_add([{"kind": "game_mode", "was": None, "to": True}])
+        with mock.patch.object(sf, "game_mode_state", lambda: True):
+            self.offer_from_live_state()
+        self.assertEqual(self.app.undo_entry["id"], entry_id)
+        gm = []
+        with mock.patch.object(sf, "set_windows_game_mode", lambda v: gm.append(v) or True):
+            self.app.undo_last_session()
+        self.assertEqual(gm, [None])            # None is the delete case, not a new value
+        self.assertEqual(sf.load_journal(), [])
+        self.assertEqual(self.app.undo_lbl.text, "")
+        self.assertEqual(self.app.notes[-1], "RESTORED GAME MODE")
+
+    def test_clicking_without_an_offer_changes_nothing(self):
+        entry_id = sf.journal_add([{"kind": "power_plan", "was": GUID_BALANCED}])
+        calls = []
+        with mock.patch.object(sf, "powercfg",
+                               lambda *a: calls.append(a) or SimpleNamespace(returncode=0)):
+            self.app.undo_last_session()
+        self.assertIsNone(self.app.undo_entry)
+        self.assertEqual(calls, [])
+        self.assertEqual([e["id"] for e in sf.load_journal()], [entry_id])
+        self.assertEqual(self.app.notes, [])
+        self.assertEqual(self.app.undo_lbl.text, "")
 
 
 if __name__ == "__main__":

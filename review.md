@@ -14,6 +14,14 @@ These items were the focus of the rewrite. Each is now addressed in code, so the
 
 ## Fixed since this pass
 
+- **Clicking the crash-recovery offer is covered by tests.** `test_crash_recovery.py` now
+  drives the real `_pending_undo_scan` -> `_pending_undo_done` -> `undo_last_session` path
+  with the live plan and Game Mode value faked, so the click is exercised without touching
+  the machine. It pins that the undo is rebuilt from the offered record's own `was` values
+  (the plan GUID and the Game Mode value, including `None` for "was never set", which must
+  delete the value), that the plan and Game Mode restore calls are the only ones made, and
+  that afterwards the clicked record and the offer are gone while an older pending record
+  stays on the books. Clicking with nothing offered is a no-op.
 - **Crash recovery and the journal's limits are covered by tests.** `test_crash_recovery.py`
   drives the real `_pending_undo_scan`, `_pending_undo_done` and `check_pending_undo` with
   the live plan and Game Mode value faked and `JOURNAL_FILE` pointed at a temp file, so the
