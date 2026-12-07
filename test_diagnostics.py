@@ -1,7 +1,7 @@
 """Headless checks for the local crash log and the COPY DIAGNOSTICS report.
 
-No window is created and nothing leaves the machine: the log goes to a temp folder and the
-clipboard path is not exercised here (that needs a real Tk root).
+No window is created and nothing leaves the machine: the log goes to a temp folder and
+clipboard writes are stubbed rather than sent to the real clipboard.
 """
 import os
 import re

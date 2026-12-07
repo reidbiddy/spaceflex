@@ -66,6 +66,9 @@ class SidebarLayoutTest(unittest.TestCase):
             pass                                  # already gone after a failed assertion
 
     def test_copy_diagnostics_is_readable_at_1000x620(self):
+        # named for the literal 1000x620 the link must survive: pin the shared constants
+        # so a future minimum-size change cannot quietly retarget this test
+        self.assertEqual((sf.MIN_WIDTH, sf.MIN_HEIGHT), (1000, 620))
         self.assertEqual((self.app.winfo_width(), self.app.winfo_height()),
                          (sf.MIN_WIDTH, sf.MIN_HEIGHT))
         self.assertIs(self.link.master, self.rail)
