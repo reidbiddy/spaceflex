@@ -347,6 +347,23 @@ def top_consumers(limit=5):
     return sorted(use.items(), key=lambda x: -x[1])[:limit]
 
 
+def cpu_busy_percent(prev, now):
+    """System-wide CPU utilization between two psutil.cpu_times() samples.
+
+    psutil 7 caches its non-blocking cpu_percent() per thread ident, and every scan runs on
+    a fresh worker thread, so calling it there reads a cold cache and reports 0.0. Keeping
+    the previous sample on the app makes the window exactly one tick, whatever thread takes
+    it. Negative field deltas are trimmed the way psutil trims them: the CPU counters can
+    go backwards on Windows.
+    """
+    delta = {f: max(0.0, getattr(now, f) - getattr(prev, f)) for f in now._fields}
+    total = sum(delta.values()) - delta.get("guest", 0.0) - delta.get("guest_nice", 0.0)
+    if total <= 0:
+        return 0.0
+    idle = delta.get("idle", 0.0) + delta.get("iowait", 0.0)
+    return round(max(0.0, total - idle) / total * 100.0, 1)
+
+
 def powercfg(*args):
     return subprocess.run(["powercfg", *args], capture_output=True, text=True, creationflags=NOWIN)
 
@@ -2229,9 +2246,11 @@ class App(ctk.CTk):
             b.configure(text="")
 
     def _tick_cpu_work(self):
-        # no interval: psutil averages since the previous call, and this runs once per
-        # TICK_MS tick, so the sample covers the whole tick instead of a fixed 1 second
-        return psutil.cpu_percent()
+        # one sample per tick, measured against the previous one, so the window is the
+        # whole TICK_MS tick rather than a fixed one second
+        now = psutil.cpu_times()
+        prev, self._cpu_times = getattr(self, "_cpu_times", None), now
+        return None if prev is None else cpu_busy_percent(prev, now)
 
     def _tick_cpu_done(self, cpu):
         if cpu is not None:
@@ -2339,8 +2358,9 @@ class App(ctk.CTk):
         self._boost_gen += 1        # stop an ACTIVATE that is still applying these tweaks
         log_event("restore requested")
         self.game_status.configure(text="RESTORING...")
-        threading.Thread(target=self._restore_worker,
-                         args=(self._boost_gen, undo, entry_id), daemon=True).start()
+        # counted like a boost: an auto fire must not cut a restore short and re-journal the
+        # boosted plan it was about to give back
+        self._run_worker(self._restore_worker, self._boost_gen, undo, entry_id)
 
     def _restore_worker(self, gen, undo, entry_id=None):
         # the lock now only ever serialises two workers, so a RESTORE during ACTIVATE waits
@@ -2359,6 +2379,10 @@ class App(ctk.CTk):
                     (done if ok else failed).append("GAME MODE")
         except Exception:
             broke = True
+        finally:
+            # also on the early return above, so a superseded restore cannot leave the count
+            # stuck on and stop self-firing for the rest of the session
+            self.safe_after(self._boost_done)
         parts = [f"RESTORED {x}" for x in done] + [f"COULD NOT RESTORE {x}" for x in failed]
         if broke:
             parts.append("RESTORE STOPPED PART WAY")
@@ -2410,8 +2434,7 @@ class App(ctk.CTk):
                 undo["gm"], undo["gm_val"] = True, item.get("was")
         self.undo_lbl.configure(text="RESTORING...", text_color=MUTED)
         self._boost_gen += 1        # nothing in flight may write over this restore
-        threading.Thread(target=self._restore_worker,
-                         args=(self._boost_gen, undo, entry.get("id")), daemon=True).start()
+        self._run_worker(self._restore_worker, self._boost_gen, undo, entry.get("id"))
 
     def undo_badge(self, entry, text="UNDO INCOMPLETE - CLICK TO RETRY"):
         """Point the bottom-bar offer at a pending entry, or clear it when nothing is left."""
@@ -2526,15 +2549,7 @@ class App(ctk.CTk):
             self._journal_failed = self.journal_id is None
         log_event(f"boost start plan={int(bool(plan))} gm={int(bool(gm))} close={len(close)}")
         self._boost_gen += 1                # supersede any boost still on the move
-        gen = self._boost_gen
-        self._boost_active += 1
-        try:
-            threading.Thread(target=self._boost_worker,
-                             args=(gen, plan, gm, close, launch, proc, gpu),
-                             daemon=True).start()
-        except Exception:
-            self._boost_active -= 1     # the worker never runs, so no finish will ever arrive
-            raise
+        self._run_worker(self._boost_worker, self._boost_gen, plan, gm, close, launch, proc, gpu)
 
     def _boost_worker(self, gen, plan, gm, close, launch, proc, gpu):
         # powercfg, winreg and os.startfile can fail on a locked-down machine; anything
@@ -2551,6 +2566,15 @@ class App(ctk.CTk):
 
     def _boost_done(self):
         self._boost_active = max(0, self._boost_active - 1)
+
+    def _run_worker(self, fn, *args):
+        """Start a boost or restore worker, counted as in flight so self-firing waits."""
+        self._boost_active += 1
+        try:
+            threading.Thread(target=fn, args=args, daemon=True).start()
+        except Exception:
+            self._boost_active -= 1     # the worker never runs, so no finish will ever arrive
+            raise
 
     def _boost(self, gen, plan, gm, close, launch, proc, gpu):
         def live():
@@ -2874,16 +2898,22 @@ class App(ctk.CTk):
             self._auto_seen, self._auto_primed = dict.fromkeys(matched, 2), True
             return
         if self._boost_active:
-            # a boost is still applying its own tweaks; firing now would bump _boost_gen and cut
-            # it short. The counts do not advance, so the sighting is still there when it ends.
+            # a boost or restore is still applying its own tweaks; firing now would bump
+            # _boost_gen and cut it short. Counts do not advance, but a game that has exited
+            # leaves, so a sighting cannot straddle the pause and arrive half-counted.
+            self._auto_seen = {n: c for n, c in self._auto_seen.items() if n in matched}
             return
         self._auto_seen = {name: self._auto_seen.get(name, 0) + 1 for name in matched}
         ready = sorted(name for name, count in self._auto_seen.items() if count == 2)
         if not ready:
             return
         name = ready[0]                             # one per poll: two boosts would supersede
-        pf = next(pf for pf in self.profiles
-                  if pf.get("auto") and pf["process"].strip().lower() == name)
+        for other in ready[1:]:
+            self._auto_seen[other] = 0              # staggered onto a later poll, not dropped
+        pf = next((pf for pf in self.profiles
+                   if pf.get("auto") and pf["process"].strip().lower() == name), None)
+        if not pf:
+            return
         self.auto_activate(pf, named_only=bool(paths[name]) and not exes.get(name))
 
     def auto_activate(self, pf, named_only=False):

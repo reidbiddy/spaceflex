@@ -2,9 +2,11 @@
 
 The dangerous half of this feature is what a profile is allowed to do when nobody clicked
 anything, so every fire is recorded and checked for an empty close list and no launch.
-The poll logic is driven through the real _watch_poll; the watcher thread itself is not
-started here, because firing is what has to be pinned, not sleeping.
+The poll logic is driven through the real _watch_poll; the watcher loop runs against a fake
+clock and a fake window, because a 4-second sleep and a live process table are not things a
+test should wait on.
 """
+import threading
 import types
 import unittest
 
@@ -17,6 +19,14 @@ class FakeToggle:
 
     def get(self):
         return self.on
+
+
+class FakeLabel:
+    def __init__(self):
+        self.text = None
+
+    def configure(self, text=None, **_kw):
+        self.text = text
 
 
 class FakeApp:
@@ -33,9 +43,11 @@ class FakeApp:
         self._auto_primed = False
         self._boost_active = 0
         self._boost_gen = 0
-        self.prev_plan, self._gm_saved, self.journal_id = None, False, None
+        self.prev_plan, self.prev_game_mode, self._gm_saved = None, None, False
+        self.journal_id = None
         self._journal_failed = False
         self._boost_done = types.MethodType(sf.App._boost_done, self)
+        self._run_worker = types.MethodType(sf.App._run_worker, self)
         self._boost_worker = lambda *a: None
         self.boosts = []
         self.notes = []
@@ -191,12 +203,56 @@ class SelfFiringTest(unittest.TestCase):
         app.poll({"one.exe", "two.exe"})
         self.assertEqual(len(app.poll({"one.exe", "two.exe"})), 1,
                          "two boosts at once would supersede one another")
+        app.poll({"one.exe", "two.exe"})
+        self.assertEqual(len(app.poll({"one.exe", "two.exe"})), 2,
+                         "the second game fires on a later poll, not never")
+
+    def test_a_sighting_cannot_straddle_a_busy_boost(self):
+        app = FakeApp([profile()])
+        app.poll(set())                 # baseline
+        app.poll({"game.exe"})         # seen once
+        app._boost_active = 1
+        app.poll(set())                 # it exited while the boost ran: that sighting is gone
+        app.poll({"game.exe"})          # seen again, once
+        app._boost_active = 0
+        self.assertEqual(app.poll({"game.exe"}), [],
+                         "one count before the pause plus one after is not two consecutive")
+        self.assertEqual(len(app.poll({"game.exe"})), 1)
+
+    def test_a_restore_marks_itself_in_flight(self):
+        app = FakeApp([profile()])
+        app.prev_plan = "guid"
+        app.game_status = FakeLabel()
+        app.refresh_game_state = lambda: None
+        app._restore_worker = lambda *a: None
+        saved = sf.log_event
+        sf.log_event = lambda *a, **kw: None
+        try:
+            sf.App.restore(app)
+        finally:
+            sf.log_event = saved
+        self.assertEqual(app._boost_active, 1, "an auto fire must wait for a restore too")
+
+    def test_a_finished_restore_releases_the_count(self):
+        app = FakeApp([profile()])
+        app._boost_gen = 3
+        app._boost_active = 1
+        app._boost_lock = threading.Lock()
+        app.safe_after = lambda fn: (fn(), True)[1]
+        sf.App._restore_worker(app, 2, {"plan": None, "gm": False, "gm_val": None}, None)
+        self.assertEqual(app._boost_active, 0,
+                         "a restore that a newer boost superseded still releases its count")
 
 
 class BoostCounterTest(unittest.TestCase):
     def test_start_boost_marks_a_boost_as_running(self):
         app = FakeApp([profile()])
-        sf.App.start_boost(app, False, False, [], None, None, None)
+        saved = sf.log_event
+        sf.log_event = lambda *a, **kw: None       # the real one writes the user's log file
+        try:
+            sf.App.start_boost(app, False, False, [], None, None, None)
+        finally:
+            sf.log_event = saved
         self.assertEqual(app._boost_active, 1,
                          "the guard is useless unless start_boost counts itself")
 
