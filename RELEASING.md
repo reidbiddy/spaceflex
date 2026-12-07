@@ -17,8 +17,8 @@ release.bat 3.0.0      :: ship that exact version instead of bumping
 `release.bat` is a wrapper: it puts `gh.exe` on PATH and calls `python release.py %*`.
 What `release.py` does, in order:
 
-1. Stops before writing anything when HEAD is not the repo's default branch (`main`). With
-   no `origin/HEAD` it cannot tell, and proceeds.
+1. Stops before writing anything unless this is a git checkout on the default branch
+   (`main`). With no `origin/HEAD` it refuses and names `git remote set-head origin -a`.
 2. Rewrites `APP_VERSION` in `spaceflex.py`.
 3. Builds the exe with PyInstaller from `SpaceFlex.spec`. A missing `spaceflex.ico` or a
    failed build stops here with nothing published — the rewrite stays in the working tree,

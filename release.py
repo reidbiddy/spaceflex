@@ -106,12 +106,13 @@ def default_branch():
 
 
 def require_default_branch():
-    """Fail before anything is written when the bump cannot land on the default branch.
+    """Fail when the bump cannot land on the branch the release tag will point at.
 
-    main() calls this before the version bump and the build, so a refused release leaves
-    spaceflex.py untouched instead of bumped-but-unreleased. The tag is created on the
-    remote default branch's head, so an unknown branch is refused rather than guessed:
-    pushing HEAD:some-feature would leave the tag on the old code.
+    main() calls this before the version bump and the build, so a refusal there leaves
+    spaceflex.py untouched instead of bumped-but-unreleased; commit_bump() calls it again
+    in case the checkout changed during the build. The tag is created on the remote default
+    branch's head, so an unknown branch is refused rather than guessed: pushing
+    HEAD:some-feature would leave the tag on the old code.
     """
     branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], quiet=True).stdout.strip()
     if not branch:
@@ -174,6 +175,8 @@ def publish(repo, version):
     tag = f"v{version}"
     exists = run([gh, "release", "view", tag, "--repo", repo], quiet=True).returncode == 0
     if exists:
+        # Re-uploading the asset for an already-created tag: the tag is not moved, so this
+        # assumes it already points at the code that carries this version.
         rc = run([gh, "release", "upload", tag, EXE, "--repo", repo, "--clobber"]).returncode
     else:
         rc = run([gh, "release", "create", tag, EXE, "--repo", repo,

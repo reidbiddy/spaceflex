@@ -70,7 +70,6 @@ class ReleaseBumpTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.src = os.path.join(self.dir, "spaceflex.py")
         write_source(self.src)
-        os.mkdir(os.path.join(self.dir, ".git"))
         self.published = []
         self.builds = []
         patches = [
@@ -146,7 +145,7 @@ class ReleaseBumpTest(unittest.TestCase):
         # origin/HEAD unset: pushing HEAD:some-feature would leave the tag on the old code,
         # so the release is refused instead of guessing which branch GitHub will tag.
         with mock.patch.object(release, "default_branch", lambda: None):
-            code = self.run_release("3.0.0", dirty=False)
+            code = self.run_release("3.0.0")
         self.assertNotEqual(code, 0)
         self.assertEqual(self.builds, [], "refuse before building")
         self.assertEqual(self.published, [])
@@ -154,8 +153,7 @@ class ReleaseBumpTest(unittest.TestCase):
         self.assertIn("origin/HEAD", self.exit_message)
 
     def test_a_non_git_checkout_stops_before_the_bump(self):
-        os.rmdir(os.path.join(self.dir, ".git"))
-        code = self.run_release("3.0.0", dirty=False, branch="")
+        code = self.run_release("3.0.0", branch="")
         self.assertNotEqual(code, 0)
         self.assertEqual(self.builds, [])
         self.assertEqual(self.published, [])
