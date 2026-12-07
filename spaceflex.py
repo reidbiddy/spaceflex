@@ -1042,6 +1042,17 @@ GPUPREF_KEY = r"Software\Microsoft\DirectX\UserGpuPreferences"
 GPU_HIGH = "GpuPreference=2;"
 
 
+def game_path(path):
+    """One owner for the text a LAUNCH box holds: whitespace and wrapping quotes removed.
+
+    Explorer's Copy as path wraps the path in quotes, and storing it verbatim used to break
+    os.startfile() even though the GPU preference and AUTO both accepted it. This does not
+    resolve or absolutise anything: a .lnk, a URL-style launcher and a bare relative name
+    stay what they are for everything downstream to judge.
+    """
+    return (path or "").strip().strip('"').strip()
+
+
 def gpu_pref_target(path):
     """Absolute path of an existing .exe Windows can key a GPU preference to, or "".
 
@@ -1049,7 +1060,7 @@ def gpu_pref_target(path):
     when the game starts, so anything that is not the game's own .exe is rejected here
     rather than written and silently ignored.
     """
-    path = (path or "").strip().strip('"')
+    path = game_path(path)
     if not path.lower().endswith(".exe"):
         return ""
     try:
@@ -2836,7 +2847,7 @@ class App(ctk.CTk):
         if not name or not proc:
             messagebox.showinfo(APP_NAME, "A profile needs a name and a game process name.")
             return
-        path = self.pf_path.get().strip()
+        path = game_path(self.pf_path.get())
         gpu = self.pf_gpu.get()
         if gpu and not gpu_pref_target(path):
             gpu = False
@@ -2910,10 +2921,12 @@ class App(ctk.CTk):
         if pf["close"] and not messagebox.askyesno(
                 APP_NAME, "This will close:\n\n" + "\n".join(pf["close"]) + "\n\nSave your work first. Continue?"):
             return
+        # a profile saved before game_path() existed can still hold a quoted path
+        path = game_path(pf.get("path"))
         self.notify("MEASURING...")
-        self.start_boost(pf["plan"], pf["gamemode"], pf["close"], pf.get("path") or None,
+        self.start_boost(pf["plan"], pf["gamemode"], pf["close"], path or None,
                          pf["process"] if pf["boost"] else None,
-                         pf.get("path") if pf.get("gpu") else None)
+                         path if pf.get("gpu") else None)
 
     # ---- self-firing profiles
     AUTO_POLL = 4.0             # seconds between image-name polls while self-firing is armed
@@ -2935,7 +2948,7 @@ class App(ctk.CTk):
         """
         # quotes are accepted the way gpu_pref_target accepts them: a pasted "C:\...exe"
         # must keep its discriminator instead of silently losing the guard
-        path = (path or "").strip().strip('"').strip().lower()
+        path = game_path(path).lower()
         return path if path.endswith(".exe") else ""
 
     @staticmethod
