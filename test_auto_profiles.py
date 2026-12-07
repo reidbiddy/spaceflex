@@ -36,9 +36,9 @@ class FakeApp:
 
     def __init__(self, profiles, watch=True, access="full"):
         self.profiles = profiles
-        self._watch = tuple(
-            (pf["process"].strip().lower(), (pf.get("path") or "").strip().lower())
-            for pf in profiles if pf.get("auto") and pf["process"].strip())
+        self._armed_profiles = types.MethodType(sf.App._armed_profiles, self)
+        self._watch_path = sf.App._watch_path      # static, so it takes the path only
+        sf.App._publish_watch(self)      # the real snapshot, so this fake cannot drift from it
         self.watch_on = FakeToggle(watch)
         self.access = access
         self._auto_seen = {}
@@ -51,7 +51,6 @@ class FakeApp:
         self._journal_failed = False
         self._boost_done = types.MethodType(sf.App._boost_done, self)
         self._run_worker = types.MethodType(sf.App._run_worker, self)
-        self._armed_profiles = types.MethodType(sf.App._armed_profiles, self)
         self._boost_worker = lambda *a: None
         self.boosts = []
         self.notes = []
@@ -415,6 +414,7 @@ class PublishWatchTest(unittest.TestCase):
             {"name": "D", "process": "NoPath.exe", "auto": True},
         ])
         app._armed_profiles = types.MethodType(sf.App._armed_profiles, app)
+        app._watch_path = sf.App._watch_path      # static, so it takes the path only
         sf.App._publish_watch(app)
         self.assertEqual(app._watch, (("game.exe", r"c:\games\game.exe"), ("nopath.exe", "")),
                          "unarmed, blank and path-less profiles are handled exactly once")
@@ -468,6 +468,34 @@ class PollNamesTest(unittest.TestCase):
         found, exes = self.run_poll([locked], {"game.exe"}, {"game.exe"})
         self.assertEqual(found, {"game.exe"})
         self.assertEqual(exes, {})
+
+
+class WatchSnapshotTest(unittest.TestCase):
+    """What the watcher is allowed to treat as identity, and which profile fires."""
+
+    def test_a_shortcut_in_launch_is_not_used_as_an_image_name(self):
+        app = FakeApp([profile(path=r"C:\Games\My Game.lnk")])
+        self.assertEqual(app._watch, (("game.exe", ""),),
+                         "a .lnk can never equal an image name, so it must not gate AUTO")
+
+    def test_an_exe_in_launch_is_kept_as_the_discriminator(self):
+        app = FakeApp([profile(path=r"C:\Games\game.exe")])
+        self.assertEqual(app._watch, (("game.exe", r"c:\games\game.exe"),))
+
+    def test_an_auto_profile_with_a_shortcut_still_fires(self):
+        app = FakeApp([profile(path=r"C:\Games\My Game.lnk")])
+        self.assertEqual(len(app.fire()), 1,
+                         "a shortcut in LAUNCH used to match the profile away every poll")
+
+    def test_the_profile_whose_exe_matched_wins_over_one_that_did_not(self):
+        app = FakeApp([profile(name="Launcher", path=""),
+                       profile(name="Real", path=r"C:\Games\game.exe")])
+        app.poll(set())
+        app.poll({"game.exe"}, {"game.exe": {r"c:\games\game.exe"}})
+        app.poll({"game.exe"}, {"game.exe": {r"c:\games\game.exe"}})
+        self.assertEqual(len(app.boosts), 1, "one fire, not one per profile")
+        self.assertTrue(app.notes and "REAL STARTED" in app.notes[0],
+                        "the profile whose own .exe matched must be the one applied")
 
 
 if __name__ == "__main__":

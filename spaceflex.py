@@ -2809,7 +2809,11 @@ class App(ctk.CTk):
         threading.Thread(target=self._gpu_pref_worker, args=(path, state), daemon=True).start()
 
     def _gpu_pref_worker(self, path, on):
-        self.safe_after(lambda: self._gpu_pref_done(gpu_pref_set(path, on), on))
+        # the registry write belongs to this worker: safe_after() only queues UI work, and it
+        # is dropped when the window is closing, so a write inside the lambda would either
+        # run on the Tk thread or never happen while the switch stayed where the user put it
+        ok = gpu_pref_set(path, on)
+        self.safe_after(lambda: self._gpu_pref_done(ok, on))
 
     def _gpu_pref_done(self, ok, on):
         if not ok:
@@ -2913,10 +2917,22 @@ class App(ctk.CTk):
         return [pf for pf in getattr(self, "profiles", [])
                 if pf.get("auto") and (pf.get("process") or "").strip()]
 
+    @staticmethod
+    def _watch_path(path):
+        """The .exe a profile names, or "" when LAUNCH holds a shortcut or a launcher.
+
+        Windows compares an image name to an executable, so a .lnk can never equal one.
+        Using it as the discriminator matched that profile away on every poll, and AUTO
+        then never fired, with nothing on screen to say why. The path stays a hint for
+        everything else, just not an identity the watcher can test.
+        """
+        path = (path or "").strip().lower()
+        return path if path.endswith(".exe") else ""
+
     def _publish_watch(self):
         """Hand the watcher a plain snapshot: it must never read self.profiles off-thread."""
         self._watch = tuple(
-            (pf["process"].strip().lower(), (pf.get("path") or "").strip().lower())
+            (pf["process"].strip().lower(), self._watch_path(pf.get("path")))
             for pf in self._armed_profiles())
 
     def set_watch(self, on):
@@ -2987,11 +3003,15 @@ class App(ctk.CTk):
         name = ready[0]                             # one per poll: two boosts would supersede
         for other in ready[1:]:
             self._auto_seen[other] = 0              # staggered onto a later poll, not dropped
-        pf = next((pf for pf in self._armed_profiles()
-                   if pf["process"].strip().lower() == name), None)
-        if not pf:
+        armed = [pf for pf in self._armed_profiles()
+                 if pf["process"].strip().lower() == name]
+        if not armed:
             return
-        self.auto_activate(pf, generic_name=bool(paths[name]) and not exes.get(name))
+        # two profiles can watch one image name: apply the one whose own .exe matched,
+        # not whichever happens to sit first in the list
+        want = paths[name]
+        pf = next((c for c in armed if want and self._watch_path(c.get("path")) == want), armed[0])
+        self.auto_activate(pf, generic_name=bool(want) and not exes.get(name))
 
     def auto_activate(self, pf, generic_name=False):
         """Apply a profile because its game started - nothing a game start cannot justify.
