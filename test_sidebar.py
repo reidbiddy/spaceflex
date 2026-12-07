@@ -31,6 +31,9 @@ class SidebarLayoutTest(unittest.TestCase):
         except tk.TclError as exc:
             self.skipTest(f"no Tk display: {exc}")
         self.app = app
+        # registered before build_sidebar runs: a raise there skips tearDown, and the root
+        # must not leak with customtkinter's DPI timers still pending
+        self.addCleanup(self._close_root, app)
         self.calls = []
         app.attributes("-alpha", 0.0)            # invisible, but still mapped
         app.geometry(f"{sf.MIN_WIDTH}x{sf.MIN_HEIGHT}+2000+2000")   # off-screen
@@ -48,16 +51,17 @@ class SidebarLayoutTest(unittest.TestCase):
         # AGENTS mainloop rule covers (no workers or after-dependent pages are involved)
         app.update()
 
-    def tearDown(self):
+    @staticmethod
+    def _close_root(app):
         # customtkinter leaves DPI-scaling and titlebar timers pending; firing them after
         # destroy only prints Tcl "invalid command name" noise, so cancel them first
-        for job in self.app.tk.eval("after info").split():
+        for job in app.tk.eval("after info").split():
             try:
-                self.app.after_cancel(job)
+                app.after_cancel(job)
             except tk.TclError:
                 pass
         try:
-            self.app.destroy()
+            app.destroy()
         except tk.TclError:
             pass                                  # already gone after a failed assertion
 
@@ -71,10 +75,16 @@ class SidebarLayoutTest(unittest.TestCase):
         # spot collapsed to a couple of pixels under an update label) fails here
         self.assertGreaterEqual(self.link.winfo_width(), self.link.winfo_reqwidth())
         self.assertGreaterEqual(self.link.winfo_height(), self.link.winfo_reqheight())
-        # ...and it fits inside the rail, so a narrower rail cannot clip it
-        self.assertGreaterEqual(self.rail.winfo_width(), sf.RAIL_WIDTH)
-        self.assertLessEqual(self.link.winfo_rootx() + self.link.winfo_reqwidth(),
-                             self.rail.winfo_rootx() + self.rail.winfo_width())
+        # ...and all four rendered edges are inside the rail, so neither a narrower
+        # rail nor negative/insufficient padding can clip it
+        rail_left, rail_top = self.rail.winfo_rootx(), self.rail.winfo_rooty()
+        link_left, link_top = self.link.winfo_rootx(), self.link.winfo_rooty()
+        self.assertGreaterEqual(link_left, rail_left)
+        self.assertGreaterEqual(link_top, rail_top)
+        self.assertLessEqual(link_left + self.link.winfo_width(),
+                             rail_left + self.rail.winfo_width())
+        self.assertLessEqual(link_top + self.link.winfo_height(),
+                             rail_top + self.rail.winfo_height())
         # and it sits below the last nav row rather than on top of it
         last = self.app.nav[list(sf.PAGE_BUILDERS)[-1]][0]
         self.assertGreaterEqual(self.link.winfo_rooty(),
