@@ -16,6 +16,7 @@ import math
 import os
 import platform
 import random
+import re
 import socket
 import subprocess
 import sys
@@ -23,6 +24,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -48,6 +50,7 @@ TEXT, MUTED, ACCENT, ALERT = "#d9dde3", "#69727f", "#ff7a1a", "#ff3b3b"
 EMPTY, LINE2 = "#1b2028", "#8fa1b8"
 MONO, MONO_S, MONO_B = ("Consolas", 12), ("Consolas", 10), ("Consolas", 12, "bold")
 NOWIN = 0x08000000
+TICK_MS = 2000                        # OVERVIEW refresh; the CPU sample spans one whole tick
 
 ctk.set_appearance_mode("dark")
 
@@ -876,6 +879,117 @@ def gpu_name():
     if len(base) > room:
         base = base[:room].rstrip(" (")
     return base + suffix
+
+
+# ---- diagnostics
+# A windowed onefile exe has no console, so an uncaught exception used to vanish with the
+# window. Everything here stays on this machine: one rolling log file and a clipboard copy
+# the user chooses to paste. Nothing is uploaded, and text is redacted before it is written
+# or copied - no license key or email is logged in the first place, this is the second line.
+LOG_FILE = os.path.join(CONFIG_DIR, "spaceflex.log")
+LOG_MAX_BYTES = 128 * 1024
+LOG_TAIL = 40                       # lines included in a copied report
+_log_lock = threading.Lock()
+_log_secrets = set()
+
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+PROFILE_RE = re.compile(r"(?i)([a-z]:[\\/]+users[\\/]+)[^\\/\s\"']+")
+
+
+def remember_secret(*values):
+    """Register a value (license key, email) that must never appear in a log or report."""
+    for value in values:
+        value = str(value or "").strip()
+        if len(value) >= 4:
+            _log_secrets.add(value)
+
+
+def _replace_ci(text, needle, replacement):
+    return re.sub(re.escape(needle), lambda _m: replacement, text, flags=re.IGNORECASE)
+
+
+def redact(text):
+    """Scrub registered secrets, email addresses and the user's own paths out of text."""
+    text = str(text)
+    for secret in list(_log_secrets):
+        text = text.replace(secret, "[redacted]")
+    text = EMAIL_RE.sub("<email>", text)
+    # longest/most specific first: TEMP usually lives under LOCALAPPDATA, which lives under
+    # USERPROFILE, and replacing the parent first would leave the rest of the path behind
+    for var, tag in (("TEMP", "<temp>"), ("TMP", "<temp>"), ("LOCALAPPDATA", "<localappdata>"),
+                     ("APPDATA", "<appdata>"), ("USERPROFILE", "<userprofile>")):
+        value = os.environ.get(var)
+        if value and len(value) > 3:
+            # plain, forward-slash and repr-escaped forms: a path can reach a log line
+            # through any of them, and a doubled backslash would dodge a plain replace
+            for form in {value, value.replace("\\", "/"), value.replace("\\", "\\\\")}:
+                text = _replace_ci(text, form, tag)
+    text = PROFILE_RE.sub(r"\1<user>", text)     # any C:\Users\<name> the env did not cover
+    user = os.environ.get("USERNAME") or os.environ.get("USER")
+    if user and len(user) >= 3:
+        text = re.sub(rf"(?<![\w.-]){re.escape(user)}(?![\w.-])", "<user>", text,
+                      flags=re.IGNORECASE)
+    return text
+
+
+def log_event(message):
+    """Append one timestamped, redacted line to the local log. Never raises."""
+    try:
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {redact(message)}\n"
+        with _log_lock:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            try:
+                if os.path.getsize(LOG_FILE) > LOG_MAX_BYTES:
+                    os.replace(LOG_FILE, LOG_FILE + ".1")     # keep one previous file
+            except OSError:
+                pass
+            with open(LOG_FILE, "a", encoding="utf-8") as f:
+                f.write(line)
+    except Exception:
+        pass                    # a log that can break an action is worse than no log
+
+
+def log_exception(kind, exc_type, exc, tb):
+    log_event(f"{kind}: {''.join(traceback.format_exception(exc_type, exc, tb)).strip()}")
+
+
+def install_crash_log():
+    """Route uncaught main-thread and worker-thread exceptions into the local log."""
+    def on_main(exc_type, exc, tb):
+        log_exception("CRASH", exc_type, exc, tb)
+        sys.__excepthook__(exc_type, exc, tb)      # source runs still get their traceback
+
+    def on_thread(args):
+        if args.exc_type is SystemExit:
+            return
+        log_exception(f"CRASH in {getattr(args.thread, 'name', 'thread')}",
+                      args.exc_type, args.exc_value, args.exc_traceback)
+        threading.__excepthook__(args)
+
+    sys.excepthook = on_main
+    threading.excepthook = on_thread
+
+
+def diagnostics_text(gpu=""):
+    """Clipboard text for COPY DIAGNOSTICS: version, GPU, platform and recent actions."""
+    try:
+        with open(LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
+            tail = "".join(deque(f, maxlen=LOG_TAIL)).strip()
+    except OSError:
+        tail = ""
+    lines = [
+        f"{APP_NAME} {APP_VERSION}",
+        f"Windows {platform.release()} {platform.version()} ({platform.machine()})",
+        "Python " + platform.python_version()
+        + (" FROZEN" if getattr(sys, "frozen", False) else " SOURCE"),
+        f"ADMIN {'YES' if is_admin() else 'NO'}",
+        f"GPU {gpu or 'UNKNOWN'}",
+        f"CONFIG {CONFIG_DIR}",
+        "",
+        "RECENT LOG",
+        tail or "(no entries yet)",
+    ]
+    return redact("\n".join(lines))
 
 
 # Windows stores per-app GPU choices by executable path: value name = full .exe path,
@@ -1771,10 +1885,14 @@ class App(ctk.CTk):
         self._boost_active = 0
         self.bench_cells = []
         self._closing = False
+        self._gpu_label = "UNKNOWN"          # last GPU probe answer, for the diagnostics copy
+        self._diag_after = None
         self.settings = load_settings()
         self.trial_start, self.trial_seen = trial_anchor(self.settings)
         self.lic = load_license()
         self.access = self.compute_access()
+        remember_secret(self.lic.get("key"), self.lic.get("email"))
+        log_event(f"launch {APP_VERSION}" + (" frozen" if getattr(sys, "frozen", False) else ""))
         self._upd_busy = False
         self.update_info = None
         self.dv = {**DISPLAY_DEFAULTS, **self.settings.get("display", {}).get("values", {})}
@@ -1844,6 +1962,10 @@ class App(ctk.CTk):
         self.undo_lbl.bind("<Button-1>", lambda e: self.undo_last_session())
         self.clock = ctk.CTkLabel(bar, text="", font=MONO_S, text_color=ACCENT)
         self.clock.pack(side="right", padx=14)
+        self.diag_lbl = ctk.CTkLabel(bar, text="COPY DIAGNOSTICS", font=MONO_S, text_color=MUTED,
+                                     cursor="hand2")
+        self.diag_lbl.pack(side="right")
+        self.diag_lbl.bind("<Button-1>", lambda e: self.copy_diagnostics())
 
         self.show("OVERVIEW")
         self.after(1200, self.check_pending_undo)
@@ -2040,7 +2162,8 @@ class App(ctk.CTk):
             name = gpu_name()
         except Exception:
             name = "UNKNOWN"
-        self.safe_after(lambda: self.gpu_lbl.configure(text=name[:GPU_LABEL_MAX]))
+        self._gpu_label = name[:GPU_LABEL_MAX]
+        self.safe_after(lambda: self.gpu_lbl.configure(text=self._gpu_label))
 
     def _gpu_watchdog(self):
         # If detection somehow still has DETECTING... after ~5.2s, the probe budget
@@ -2094,7 +2217,7 @@ class App(ctk.CTk):
         uptime = int(time.time() - psutil.boot_time())
         self.clock.configure(text=f"{time.strftime('%H:%M:%S')}   |   UPTIME "
                                    f"{uptime // 3600:02d}:{uptime % 3600 // 60:02d}")
-        self.after(2000, self.tick)
+        self.after(TICK_MS, self.tick)
 
     def _show_top(self, rows):
         rows = rows or []
@@ -2106,7 +2229,9 @@ class App(ctk.CTk):
             b.configure(text="")
 
     def _tick_cpu_work(self):
-        return psutil.cpu_percent(interval=1)
+        # no interval: psutil averages since the previous call, and this runs once per
+        # TICK_MS tick, so the sample covers the whole tick instead of a fixed 1 second
+        return psutil.cpu_percent()
 
     def _tick_cpu_done(self, cpu):
         if cpu is not None:
@@ -2212,6 +2337,7 @@ class App(ctk.CTk):
         self.prev_plan, self._gm_saved, self.prev_game_mode, self.journal_id = (
             None, False, None, None)
         self._boost_gen += 1        # stop an ACTIVATE that is still applying these tweaks
+        log_event("restore requested")
         self.game_status.configure(text="RESTORING...")
         threading.Thread(target=self._restore_worker,
                          args=(self._boost_gen, undo, entry_id), daemon=True).start()
@@ -2240,6 +2366,7 @@ class App(ctk.CTk):
         kinds = {"POWER PLAN": "power_plan", "GAME MODE": "game_mode"}
         # only the items that actually went back leave the record; the rest stay on offer
         left = journal_items_done(entry_id, {kinds[k] for k in done}) if entry_id else None
+        log_event("restore: " + text)
         self.safe_after(lambda: self.notify(text))
         self.safe_after(lambda: self.undo_badge(left))
         self.safe_after(self.refresh_game_state)
@@ -2397,6 +2524,7 @@ class App(ctk.CTk):
             # a failed write only costs that record, so it never blocks the activation
             self.journal_id = journal_add(items)
             self._journal_failed = self.journal_id is None
+        log_event(f"boost start plan={int(bool(plan))} gm={int(bool(gm))} close={len(close)}")
         self._boost_gen += 1                # supersede any boost still on the move
         gen = self._boost_gen
         self._boost_active += 1
@@ -2462,6 +2590,7 @@ class App(ctk.CTk):
         text = "  ".join(msgs) or "NOTHING SELECTED"
         if self._journal_failed:
             text += "   |   UNDO NOT SAVED"
+        log_event("boost: " + text)
         self.safe_after(lambda: self.notify(text))
         if proc and live():
             for _ in range(45):                 # wait up to ~90 s for the game to appear
@@ -3050,7 +3179,39 @@ class App(ctk.CTk):
             messagebox.showerror(APP_NAME, "Could not change the Windows startup entry.")
         self.save_display()
 
+    def report_callback_exception(self, exc, val, tb):
+        # Tk catches callback errors itself; without this they only reach a console a
+        # windowed build does not have
+        log_exception("CRASH in UI callback", exc, val, tb)
+        try:
+            super().report_callback_exception(exc, val, tb)   # source runs keep the traceback
+        except Exception:
+            pass
+
+    def copy_diagnostics(self):
+        """Copy the redacted report to the clipboard. Clipboard only - nothing is sent."""
+        text = diagnostics_text(self._gpu_label)
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+        except tk.TclError:
+            self.diag_lbl.configure(text="CLIPBOARD UNAVAILABLE", text_color=ALERT)
+            return
+        log_event("diagnostics copied")
+        self.diag_lbl.configure(text="COPIED TO CLIPBOARD", text_color=ACCENT)
+        if self._diag_after:
+            try:
+                self.after_cancel(self._diag_after)
+            except tk.TclError:
+                pass
+        self._diag_after = self.after(5000, self._reset_diag_label)
+
+    def _reset_diag_label(self):
+        self._diag_after = None
+        self.diag_lbl.configure(text="COPY DIAGNOSTICS", text_color=MUTED)
+
     def on_close(self):
+        log_event("exit")
         self._closing = True
         self.save_display()
         self.effect.shutdown()
@@ -3969,7 +4130,9 @@ def clean_stale_update():
 
 
 if __name__ == "__main__":
+    install_crash_log()
     if not claim_single_instance():
+        log_event("second copy refused")
         # a manual launch is told why nothing opened; the autostart copy stays silent
         if "--minimized" not in sys.argv:
             messagebox.showinfo(APP_NAME, "SpaceFlex is already running - look for its window "
