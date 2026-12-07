@@ -191,6 +191,34 @@ class GpuPrefTargetTest(unittest.TestCase):
         self.assertEqual(fake.set_calls, [])
 
 
+class GpuPrefRefusalTest(unittest.TestCase):
+    """One explanation for the same mistake, whichever place asks."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="sf_gput_")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def make(self, name):
+        path = os.path.join(self.dir, name)
+        with open(path, "wb") as f:
+            f.write(b"MZ")
+        return path
+
+    def test_a_game_exe_needs_no_explanation(self):
+        self.assertEqual(sf.gpu_pref_refusal(self.make("Game.exe")), "")
+
+    def test_a_launcher_is_named_and_the_folder_is_given(self):
+        note = sf.gpu_pref_refusal(self.make("steam.exe"))
+        self.assertIn("launcher, not the game", note)
+        self.assertIn("steamapps", note)
+
+    def test_an_empty_box_or_a_shortcut_points_at_the_game_exe(self):
+        for value in ("", self.make("Game.lnk")):
+            with self.subTest(value=value):
+                self.assertIn("Put the game's .exe in LAUNCH first",
+                              sf.gpu_pref_refusal(value))
+
+
 class GpuToggleTest(unittest.TestCase):
     """The toggle itself: what it refuses, and what it still lets through."""
 

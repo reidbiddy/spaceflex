@@ -1104,6 +1104,24 @@ def gpu_pref_target(path):
     return path
 
 
+def gpu_pref_refusal(path):
+    """Why this LAUNCH box cannot take the GPU preference, or "" when it can.
+
+    One explanation for both places that can ask - the toggle and SAVE PROFILE - so the
+    same mistake is not described two different ways.
+    """
+    if gpu_pref_target(path):
+        return ""
+    boxed = game_path(path)
+    if is_launcher_exe(boxed):
+        return (f"{os.path.basename(boxed)} is the launcher, not the game.\n\n"
+                "Windows would give the setting to the launcher and the game would start "
+                "without it. Pick the game's own .exe - for Steam that is usually\n"
+                "steamapps\\common\\<game>\\<game>.exe")
+    return ("Put the game's .exe in LAUNCH first.\n\nWindows keys the GPU preference by "
+            "executable path, so a shortcut or a launcher would not apply to the game.")
+
+
 def _gpu_prefs():
     """{normcase(path): (stored name, data)} for every app Windows already has a choice for."""
     out = {}
@@ -2854,17 +2872,9 @@ class App(ctk.CTk):
         path = gpu_pref_target(boxed) if state else gpu_pref_exe(boxed)
         if not path:
             self.pf_gpu.set_state(False)        # nothing to point the setting at
-            if state and is_launcher_exe(boxed):
-                messagebox.showinfo(
-                    APP_NAME, f"{os.path.basename(boxed)} is the launcher, not the game.\n\n"
-                              "Windows would give the setting to the launcher and the game "
-                              "would start without it. Pick the game's own .exe - for Steam "
-                              "that is usually\nsteamapps\\common\\<game>\\<game>.exe")
-            elif state:
-                messagebox.showinfo(
-                    APP_NAME, "Put the game's .exe in LAUNCH first.\n\nWindows keys the GPU "
-                              "preference by executable path, so a shortcut or a launcher "
-                              "would not apply to the game.")
+            note = gpu_pref_refusal(boxed)
+            if state and note:
+                messagebox.showinfo(APP_NAME, note)
             return
         if state and not messagebox.askyesno(
                 APP_NAME, "Run this game on the high-performance GPU?\n\n" + path +
@@ -2901,8 +2911,8 @@ class App(ctk.CTk):
         if gpu and not gpu_pref_target(path):
             gpu = False
             self.pf_gpu.set_state(False)
-            messagebox.showinfo(APP_NAME, "The GPU preference needs the game's .exe in LAUNCH, "
-                                          "so this profile was saved without it.")
+            messagebox.showinfo(APP_NAME, gpu_pref_refusal(path) +
+                                "\n\nThis profile was saved without the GPU preference.")
         self.profiles.append({"name": name, "process": proc, "path": path,
                               "plan": self.pf_plan.get(), "gamemode": self.pf_gm.get(),
                               "boost": self.pf_boost.get(), "gpu": gpu,

@@ -57,12 +57,14 @@ touched by RESTORE or the idea-2 journal. That is what keeps idea 1 independent.
 | Piece | Location |
 |---|---|
 | `GPUPREF_KEY`, `GPU_HIGH`, `GPU_LOW` | next to `GPU_BASIC` |
-| `gpu_pref_target(path)` | validates: `.exe`, exists → absolute path, else `""` |
+| `gpu_pref_exe(path)` | any existing `.exe` → absolute path, else `""`; the read/delete side |
+| `gpu_pref_target(path)` | `gpu_pref_exe` plus a refused launcher; the write side |
+| `gpu_pref_refusal(path)` | the message both the toggle and SAVE PROFILE show, or `""` |
 | `_gpu_prefs()` | `{normcase(path): (stored name, data)}`, tolerant of a missing key |
 | `gpu_pref_is_high(exe)` | True when Windows is set to high performance |
 | `gpu_pref_set(exe, on)` | writes the high value, or deletes it when `on` is False; True only after read-back |
 | `pg_profiles()` | `self.pf_gpu = self._toggle_row(p, "... (game .exe only)", on=False)` |
-| `save_profile()` | profile key `"gpu": bool`, cleared (with a message) when the path is not an .exe |
+| `save_profile()` | profile key `"gpu": bool`, cleared (with the same message) when the path cannot take it |
 | `render_profiles()` | `GPU HIGH` badge read from the registry on a worker (`background_scan("gpupref")`), `GPU NOT SET` when Windows no longer holds it, `GPU ?` when unreadable |
 | `_boost()` | re-asserts the pref before the game starts, reports it in the status line |
 
