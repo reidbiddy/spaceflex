@@ -20,11 +20,12 @@ These items were the focus of the rewrite. Each is now addressed in code, so the
   the machine. It pins that the undo is rebuilt from the offered record's own `was` values
   (the plan GUID and the Game Mode value, including `None` for "was never set", which must
   delete the value), that the plan and Game Mode restore calls are the only ones made, and
-  that `RESTORING...` is shown before the worker runs, that afterwards the clicked record
+  that `RESTORING...` is set when the click starts, that afterwards the clicked record
   and the offer are gone while an older pending record stays on the books. A click whose
   Game Mode restore fails is pinned too: the status names both halves, only the restored
   item leaves the record, and the offer returns as `UNDO INCOMPLETE - CLICK TO RETRY`.
-  Clicking with nothing offered is a no-op. The shared harness now points `CONFIG_DIR`,
+  Clicking with nothing offered is a no-op. The shared harness now lives in
+  `test_support.py` - one owner for both test modules - and points `CONFIG_DIR`,
   `journal.json`, `profiles.json`, `spaceflex.log` and `settings.json` at its temp dir,
   fakes `time.sleep` by delegating every other `time` call (so the local log actually runs
   during the tests instead of being swallowed), and gives each journal entry a distinct
