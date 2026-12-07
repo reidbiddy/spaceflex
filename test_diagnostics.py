@@ -139,6 +139,22 @@ class LogFileTest(LogFixture):
         self.assertIn("(no entries yet)", text)
         self.assertIn("GPU UNKNOWN", text)
 
+    def test_diagnostics_text_keeps_actions_across_rotation(self):
+        sf.LOG_MAX_BYTES = 1
+        sf.log_event("older action")
+        sf.log_event("newest action")        # the first line is now in spaceflex.log.1
+        text = sf.diagnostics_text()
+        self.assertIn("older action", text)
+        self.assertIn("newest action", text)
+
+    def test_username_cannot_rewrite_the_fixed_header(self):
+        with mock.patch.dict(os.environ, {"USERNAME": "admin", "USERPROFILE": HOME}):
+            text = sf.diagnostics_text("RTX 4060")
+        self.assertRegex(text, r"ADMIN (YES|NO)")
+        self.assertIn("GPU RTX 4060", text)
+        self.assertNotIn("<user> NO", text)
+        self.assertNotIn(USER, text)          # CONFIG is still redacted
+
     def test_diagnostics_text_redacts_a_raw_line_written_by_something_else(self):
         # the copy path must redact on its own, not rely on log_event having done it
         sf.remember_secret("KEY-9999-8888")

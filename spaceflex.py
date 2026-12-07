@@ -992,26 +992,32 @@ def install_crash_log():
     threading.excepthook = on_thread
 
 
+def _recent_log():
+    """The newest log lines, older rotated file included, so an action survives rotation."""
+    lines = []
+    for path in (LOG_FILE + ".1", LOG_FILE):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                lines.extend(f.readlines())
+        except OSError:
+            continue
+    return "".join(deque(lines, maxlen=LOG_TAIL)).strip()
+
+
 def diagnostics_text(gpu=""):
     """Clipboard text for COPY DIAGNOSTICS: version, GPU, platform and recent actions."""
-    try:
-        with open(LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
-            tail = "".join(deque(f, maxlen=LOG_TAIL)).strip()
-    except OSError:
-        tail = ""
-    lines = [
+    header = [
         f"{APP_NAME} {APP_VERSION}",
         f"Windows {platform.release()} {platform.version()} ({platform.machine()})",
         "Python " + platform.python_version()
         + (" FROZEN" if getattr(sys, "frozen", False) else " SOURCE"),
         f"ADMIN {'YES' if is_admin() else 'NO'}",
         f"GPU {gpu or 'UNKNOWN'}",
-        f"CONFIG {CONFIG_DIR}",
-        "",
-        "RECENT LOG",
-        tail or "(no entries yet)",
     ]
-    return redact("\n".join(lines))
+    # the header is fixed app/platform text, so it is composed outside redact(): a user
+    # called "admin" must not turn ADMIN into <user>, while CONFIG and the log still are
+    data = redact(f"CONFIG {CONFIG_DIR}\n\nRECENT LOG\n{_recent_log() or '(no entries yet)'}")
+    return "\n".join(header) + "\n" + data
 
 
 # Windows stores per-app GPU choices by executable path: value name = full .exe path,
