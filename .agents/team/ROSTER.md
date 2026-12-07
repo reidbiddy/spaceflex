@@ -1,0 +1,60 @@
+# SpaceFlex agent team
+
+One chat coordinates; specialists take slices of it. This file is the contract the
+coordinator reads before every dispatch.
+
+## Why briefs instead of `.agents/*.ts`
+
+This chat spawns from a fixed agent set (`freebuff-projects-subagent`, `researcher-web`,
+`freebuff-auditor`); repository agent-definition files are a CLI and SDK feature it cannot
+spawn. A SpaceFlex role is therefore a brief in this folder plus the `spaceflex-team`
+project skill, not a TypeScript agent file. One source of truth: the file the coordinator pastes
+into a spawn prompt is the same file a future session reads before dispatching.
+
+Project skills load at session start, so a skill created mid-session is not in the current
+list. Pass role file paths in a brief; never tell a subagent to load a skill by name and
+assume it resolves.
+
+## Roster
+
+| Role | Brief | Edits code? | Owns |
+|---|---|---|---|
+| Security | `security.md` | only when asked | license and tamper surface, updater trust, secrets, build hardening |
+| Performance | `performance.md` | only in its slice | Tk thread safety, scan cost, startup time, idle RAM |
+| QA | `qa.md` | tests only | repro, regression tests, build and exe checks |
+| Builder | account skill `spaceflex-builder` | yes | feature slices and fixes |
+| Release | account skill `spaceflex-release` | version only | bump, build, publish through `release.py` |
+| Ideas | account skill `spaceflex-ideas` | no | feature ranking against real constraints |
+| Auditor | built-in `freebuff-auditor` | no | demanding review of a finished change |
+| Researcher | built-in `researcher-web` | no | outside facts and docs |
+
+## Dispatch rules
+
+1. **One coordinator.** Only this chat stages, commits, pushes or publishes. Subagents report
+   back to it.
+2. **One owner per file.** Two agents never edit the same file, and never the same function,
+   even in different files.
+3. **Read-only in parallel, writes mostly serial.** Security, performance and QA reviews may
+   run together; two writing agents need truly disjoint scopes.
+4. **Every brief names:** the role file to read, the task, the files it owns, what it must not
+   touch, the check it must run, and the report shape.
+5. **The coordinator's gate.** `py -3 -m py_compile spaceflex.py` and every `test_*.py` on the
+   merged tree, after the last subagent stops. Build changes also get `release.py --dry-run`
+   and the icon check.
+6. **Hard stops for every role.** No secrets in the repo or the exe; no `LICENSE_CONFIG`
+   value changes; no push, release or publish; no real power-plan, registry or process
+   changes in tests.
+7. **Foreign edits are not yours.** Uncommitted files from an earlier chat stay untouched:
+   review them with the owner, then commit or discard deliberately. Never silently drop
+   someone else's work.
+
+## Brief template
+
+```
+Read .agents/team/<role>.md first and follow it.
+Task: <one sentence>
+You own: <files and functions>
+Do not touch: <files, functions, other agents' work>
+Check before you report: <command or test>
+Report: findings, changes, checks run, what you could not check.
+```

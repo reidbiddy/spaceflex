@@ -3,15 +3,23 @@
 Single-file CustomTkinter PC optimizer. All code lives in `spaceflex.py` (~4,200 lines);
 `release.py` builds and publishes it.
 
-## One repo, one main checkout, one worktree per chat
+## One repo, one chat, a team of agents
+
+**The `parallel-worktree` skill is retired.** Ignore its cached description and any cached
+copy: this chat edits the main checkout. The live contract is
+`.agents/skills/spaceflex-team/SKILL.md`.
 
 - Source of truth: `https://github.com/reidbiddy/spaceflex`, default branch `main`.
-- Keep the main checkout on `main` for integration and releases. Do not make ad-hoc
-  copies or cloned folders; Freebuff Desktop's Worktree runtime is the supported way to
-  run several chats against this repo.
-- A Freebuff worktree is a real Git checkout on its own branch. Treat it as a chat's
-  workspace, not a second source of truth: commit there and merge through Git. Never copy
-  files between worktrees, and never use the Downloads junction as a chat folder.
+- SpaceFlex work runs in **one Freebuff chat**. That chat coordinates the whole task and
+  spawns specialist subagents inside itself; do not open a separate chat per task.
+- The checkout stays on `main` in the main checkout. Do not make ad-hoc copies or cloned
+  folders, and never use the Downloads junction as a chat folder.
+- Subagents share that checkout. Give each one a disjoint file scope, say what it must not
+  touch, and leave commits and the final verification with the coordinator.
+- The roster is `.agents/team/ROSTER.md`; read it before dispatching. Each role file there
+  is the brief for one `freebuff-projects-subagent`.
+- A rare second chat needs **Worktree** mode, because Local mode is this chat's shared
+  checkout. One chat = one checkout is the normal shape now.
 - Version lives in `APP_VERSION` in `spaceflex.py`. Current release: 2.9.5.
 
 ## `C:\Users\retro\Downloads\spaceflex` is a junction, not a copy
@@ -29,31 +37,18 @@ target's contents intact. Prefer `cmd /c rmdir "C:\Users\retro\Downloads\spacefl
 with no trailing separator, and never delete *through* the junction to clean up the
 checkout.
 
-## Parallel chats: use Freebuff's worktrees, not a claim ledger
+## Dispatching the team
 
-Freebuff Desktop scopes each concurrent chat to its own git worktree when this git-root
-project is opened in **Worktree** mode: each tab gets its own checkout and branch, so two
-agents do not edit the same file at once. That is a working-directory scope, not an OS
-sandbox: a shell command can still reach another path.
+`.agents/team/ROSTER.md` is the single source for the roster, the dispatch rules and the
+brief template; read it before spawning. The project skill
+`.agents/skills/spaceflex-team/SKILL.md` points there too. This chat spawns a fixed agent
+set, not repository agent definitions, so a role is a brief handed to
+`freebuff-projects-subagent`, not a `.ts` file.
 
-A custom claim ledger was tried here and removed. The built-in Mission/AUTO-RUN judge
-cannot be deterministically wired to a repo script from this checkout: it chooses the next
-prompt from the chat's transcript and the names of tools it called, not from repo files.
-The project skill at `.agents/skills/parallel-worktree/SKILL.md` is the soft lever; Mission
-may load it, but nothing forces the judge to.
-
-- One tab = one task. Give every tab a distinct goal and files. Worktrees prevent file
-  overwrites; they do not prevent two tabs doing the same task, and they do not prevent a
-  semantic merge conflict in the same function. Review before merging.
-- Every task edit happens in **Worktree** mode. The main checkout is integration-only:
-  merges and releases, never a chat's task edit. Local mode is the shared checkout and is
-  not a parallel workspace.
-- Before editing, load and follow `.agents/skills/parallel-worktree/SKILL.md`. That skill
-  owns the checkout check and the one-task declaration; this section does not repeat them.
-- Worktree chats commit on their branches; merge or open a PR after review. Run releases
-  from main only after those merges.
-- Never overwrite or delete another worktree's files or the Downloads junction. Resolve
-  merge conflicts in Git.
+- Only the coordinator stages, commits, pushes or publishes; subagents report back.
+- One owner per file; read-only reviews may run in parallel, writers get disjoint files.
+- No subagent changes `LICENSE_CONFIG` or ships a secret.
+- Project skills load at session start, so pass role file paths in this session.
 
 ## Build
 
