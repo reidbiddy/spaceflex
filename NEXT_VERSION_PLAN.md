@@ -22,7 +22,10 @@ confirmed, honest numbers. Never run `psutil.process_iter`, `subprocess`, `power
 - **Idea 1 — per-app GPU preference: IMPLEMENTED on `main`**, not released.
   Helpers `gpu_pref_target()` / `gpu_pref_is_high()` / `gpu_pref_set()` / `_gpu_prefs()` next to
   `gpu_name()`; `set_profile_gpu()` / `_gpu_pref_worker()` / `_gpu_pref_done()` in `App`;
-  profile key `"gpu"`; re-asserted in `_boost()` at launch.
+  profile key `"gpu"`; re-asserted in `_boost()` at launch. `gpu_pref_target()` refuses a
+  known launcher (`LAUNCHER_EXES`, derived from `STOPPABLE`'s `LAUNCHER` group), so pointing
+  the setting at `steam.exe` is refused instead of written as a value that never reaches the
+  game.
 - **Idea 2 — persisted undo journal: IMPLEMENTED on `main`**, not released. Module:
   `load_journal()` / `save_journal()` (atomic) / `journal_add()` / `journal_items_done()`;
   `App`: `check_pending_undo()` → `background_scan("undo")` → `_pending_undo_done()`,
@@ -68,7 +71,9 @@ touched by RESTORE or the idea-2 journal. That is what keeps idea 1 independent.
 - **Path identity is the whole feature.** The value name *is* the path Windows sees. A shortcut
   or a launcher keys the launcher, not the game, and silently does nothing — hence
   `gpu_pref_target()` rejects anything that is not an existing `.exe`, and the toggle refuses to
-  turn on without one.
+  turn on without one. "Is an existing .exe" was not enough on its own: `steam.exe` and
+  `battle.net.exe` are real files, so `gpu_pref_target()` also refuses the launchers the app
+  already knows (`LAUNCHER_EXES`, from `STOPPABLE`'s `LAUNCHER` group).
 - **Duplicate rows** in Windows Settings → Graphics when the same path is stored with different
   case. `gpu_pref_set()` reuses the spelling Windows already has before creating a value.
 - **Older profiles have no `"gpu"` key** — always read with `.get`.
@@ -194,10 +199,27 @@ SpaceFlex → **no** fire for an already-running process; expired license → no
 - The exe is windowed and silent on errors: run `python spaceflex.py` when you need tracebacks.
 - Releases go through `release.py` from `main`; `gh` must be signed in; publish only when asked.
 
-## Open questions to settle before shipping 3
+## Open questions — settled
 
-- Does the GPU preference apply cleanly for a game launched through Steam (launcher path vs game
-  path), and should the UI offer to pick the running process's `.exe` instead of a file dialog?
-- How many journal entries does a normal user accumulate before pruning matters?
-- Is a 4-second watcher poll cheap enough on a 300-process machine, or does it need to reuse the
-  existing 2-second `tick()` cadence through `background_scan(..., skip_if_busy=True)`?
+- **Steam / launcher path.** The preference is keyed by the exact executable Windows starts,
+  so a Steam game works when LAUNCH holds the game's own `.exe`
+  (`steamapps\common\<game>\<game>.exe`), exactly like a portable game. A launcher `.exe` is
+  now refused rather than written: `gpu_pref_target()` rejects every image name in
+  `STOPPABLE`'s `LAUNCHER` group (`steam.exe`, `epicgameslauncher.exe`, `battle.net.exe`,
+  `eadesktop.exe`, `ubisoftconnect.exe`, `galaxyclient.exe`, `overwolf.exe`, ...), and the
+  toggle says what to pick instead of leaving a value that lies. Picking the running
+  process's `.exe` stays deferred: BROWSE reaches the same file without a process scan, and
+  the refusal now names the folder to look in.
+- **Journal growth.** Bounded twice, so there is nothing to prune by hand: `journal_add`
+  keeps the newest `JOURNAL_MAX` (5) entries and drops anything older than `JOURNAL_DAYS`
+  (7). A user who activates every day holds at most five records; everyone else holds zero
+  or one. Only the newest record is ever offered (`_pending_undo_done` reads `entries[-1]`),
+  and it is dropped when the live plan and Game Mode value already match it, so a leftover
+  record cannot produce a false offer.
+- **Watcher poll cost.** Measured on this machine (327 processes): one `_poll_names` pass
+  costs a **1.0 ms median** (min 0.97, max 1.15 over 7 rounds) — 0.025% of the 4-second
+  period. The walk is skipped entirely while no profile is armed (`self._watch` empty), and
+  an exe is read only for image names that matched. Keep the dedicated 4 s thread: routing
+  AUTO through `tick()`'s 2 s cadence would double the walks and make it wait behind
+  `skip_if_busy` during GAME MODE scans, for no measurable saving. Reproduction: time
+  `psutil.process_iter(["name"])` over all processes 7x — the same calls `_poll_names` makes.

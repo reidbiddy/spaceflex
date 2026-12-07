@@ -1053,6 +1053,19 @@ def game_path(path):
     return (path or "").strip().strip('"').strip()
 
 
+# Image names of the launchers STOPPABLE already knows. Windows applies a GPU preference to
+# the process it names, so a launcher's .exe is a real file that passes every other check and
+# still does nothing for the game it starts. Reusing that table keeps one list of launchers.
+LAUNCHER_EXES = frozenset(
+    key if key.endswith(".exe") else key + ".exe"
+    for key, (_label, group, _default) in STOPPABLE.items() if group == "LAUNCHER")
+
+
+def is_launcher_exe(path):
+    """True when path names a launcher rather than a game."""
+    return os.path.basename(game_path(path)).lower() in LAUNCHER_EXES
+
+
 def gpu_pref_target(path):
     """Absolute path of an existing .exe Windows can key a GPU preference to, or "".
 
@@ -1062,6 +1075,8 @@ def gpu_pref_target(path):
     """
     path = game_path(path)
     if not path.lower().endswith(".exe"):
+        return ""
+    if is_launcher_exe(path):
         return ""
     try:
         path = os.path.abspath(path)
@@ -2808,10 +2823,17 @@ class App(ctk.CTk):
         shortcut and not a launcher. The write runs on a worker and the toggle is put back
         where it was when the change cannot be confirmed.
         """
-        path = gpu_pref_target(self.pf_path.get())
+        boxed = game_path(self.pf_path.get())
+        path = gpu_pref_target(boxed)
         if not path:
             self.pf_gpu.set_state(False)        # nothing to point the setting at
-            if state:
+            if state and is_launcher_exe(boxed):
+                messagebox.showinfo(
+                    APP_NAME, f"{os.path.basename(boxed)} is the launcher, not the game.\n\n"
+                              "Windows would give the setting to the launcher and the game "
+                              "would start without it. Pick the game's own .exe - for Steam "
+                              "that is usually\nsteamapps\\common\\<game>\\<game>.exe")
+            elif state:
                 messagebox.showinfo(
                     APP_NAME, "Put the game's .exe in LAUNCH first.\n\nWindows keys the GPU "
                               "preference by executable path, so a shortcut or a launcher "
