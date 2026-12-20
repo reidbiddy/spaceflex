@@ -18,6 +18,7 @@ import locale
 import math
 import os
 import platform
+import queue
 import random
 import re
 import socket
@@ -34,6 +35,7 @@ import urllib.request
 import webbrowser
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from ctypes import wintypes
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
@@ -1966,17 +1968,33 @@ def download_file(url, dest, progress=None, expected_sha=""):
         return False, "DOWNLOAD FAILED - CHECK YOUR CONNECTION"
 
 
+def autostart_command():
+    """The command stored in HKCU Run: the app starts hidden, ready for the tray."""
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}" --minimized'
+    pyw = sys.executable.replace("python.exe", "pythonw.exe")
+    return f'"{pyw}" "{os.path.abspath(__file__)}" --minimized'
+
+
+def autostart_enabled():
+    """True when the legacy Run value exists. Safe off the Tk thread."""
+    if not winreg:
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, LEGACY_NAME)
+        return True
+    except (OSError, AttributeError):
+        return False
+
+
 def write_autostart(on):
     if not winreg:
         return False
-    if getattr(sys, "frozen", False):
-        cmd = f'"{sys.executable}" --minimized'
-    else:
-        pyw = sys.executable.replace("python.exe", "pythonw.exe")
-        cmd = f'"{pyw}" "{os.path.abspath(__file__)}" --minimized'
     # legacy value name: entries written by earlier builds are called SpaceFlex, and
     # renaming the value here would leave that entry behind and add a duplicate
     value = LEGACY_NAME
+    cmd = autostart_command()
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
             if on:
@@ -1986,9 +2004,260 @@ def write_autostart(on):
                     winreg.DeleteValue(k, value)
                 except OSError:
                     pass
+        if on:
+            # a legacy entry disabled in Task Manager or the STARTUP page would stay
+            # disabled even after its Run value is written again
+            try:
+                set_startup("HKEY_CURRENT_USER", value, True)
+            except (OSError, AttributeError, KeyError, TypeError):
+                pass
         return True
     except OSError:
         return False
+
+
+_TRAY_WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT,
+                                    wintypes.WPARAM, wintypes.LPARAM)
+
+
+class _TrayNotifyIconData(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND),
+        ("uID", wintypes.UINT), ("uFlags", wintypes.UINT),
+        ("uCallbackMessage", wintypes.UINT), ("hIcon", wintypes.HANDLE),
+        ("szTip", wintypes.WCHAR * 128), ("dwState", wintypes.DWORD),
+        ("dwStateMask", wintypes.DWORD), ("szInfo", wintypes.WCHAR * 256),
+        ("uVersion", wintypes.UINT), ("szInfoTitle", wintypes.WCHAR * 64),
+        ("dwInfoFlags", wintypes.DWORD), ("guidItem", ctypes.c_byte * 16),
+        ("hBalloonIcon", wintypes.HANDLE),
+    ]
+
+
+class _TrayWindowClass(ctypes.Structure):
+    _fields_ = [
+        ("style", wintypes.UINT), ("lpfnWndProc", _TRAY_WNDPROC),
+        ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int),
+        ("hInstance", wintypes.HANDLE), ("hIcon", wintypes.HANDLE),
+        ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HANDLE),
+        ("lpszMenuName", wintypes.LPCWSTR), ("lpszClassName", wintypes.LPCWSTR),
+    ]
+
+
+class TrayIcon:
+    """Small Windows notification-area icon via Shell_NotifyIconW.
+
+    The hidden message window lives on the Tk thread, so Tk's own message pump
+    dispatches its messages. The window procedure only puts an action on a thread-safe
+    queue; the Tk loop drains it with a timer, so no Tk call ever runs inside WNDPROC.
+    """
+    WM_TRAY = 0x8000 + 1
+    WM_LBUTTONDBLCLK = 0x0203
+    WM_RBUTTONUP = 0x0205
+    WM_CONTEXTMENU = 0x007B
+    WM_CLOSE = 0x0010
+    WM_DESTROY = 0x0002
+    NIM_ADD, NIM_DELETE = 0, 2
+    NIF_MESSAGE, NIF_ICON, NIF_TIP = 1, 2, 4
+    IMAGE_ICON, LR_LOADFROMFILE = 1, 0x10
+    MF_STRING, MF_SEPARATOR = 0, 0x800
+    TPM_RIGHTBUTTON, TPM_RETURNCMD, TPM_NONOTIFY = 2, 0x100, 0x80
+    IDI_APPLICATION = 32512
+    WNDPROC = _TRAY_WNDPROC
+    WNDCLASSW = _TrayWindowClass
+    NOTIFYICONDATAW = _TrayNotifyIconData
+
+    def __init__(self, tooltip, on_open, on_undo, on_quit):
+        if os.name != "nt":
+            raise RuntimeError("tray needs Windows")
+        self.tooltip = tooltip
+        self._on_open, self._on_undo, self._on_quit = on_open, on_undo, on_quit
+        self._actions = queue.SimpleQueue()
+        self.ok = False
+        self._hwnd = self._hicon = self._hinst = None
+        self._class = f"FettleTray_{os.getpid()}_{id(self)}"
+        self._icon_added = False
+        self._wndproc_ref = None
+        u = ctypes.windll.user32
+        k = ctypes.windll.kernel32
+        k.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+        k.GetModuleHandleW.restype = wintypes.HANDLE
+        u.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                                     wintypes.LPARAM]
+        u.DefWindowProcW.restype = ctypes.c_ssize_t
+        u.RegisterClassW.argtypes = [ctypes.POINTER(_TrayWindowClass)]
+        u.RegisterClassW.restype = wintypes.WORD
+        u.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HANDLE]
+        u.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                                      wintypes.DWORD, ctypes.c_int, ctypes.c_int,
+                                      ctypes.c_int, ctypes.c_int, wintypes.HWND,
+                                      wintypes.HANDLE, wintypes.HANDLE, wintypes.LPVOID]
+        u.CreateWindowExW.restype = wintypes.HWND
+        u.DestroyWindow.argtypes = [wintypes.HWND]
+        u.LoadImageW.argtypes = [wintypes.HANDLE, wintypes.LPCWSTR, wintypes.UINT,
+                                 ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        u.LoadImageW.restype = wintypes.HANDLE
+        u.LoadIconW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        u.LoadIconW.restype = wintypes.HANDLE
+        u.DestroyIcon.argtypes = [wintypes.HANDLE]
+        shell = ctypes.windll.shell32
+        shell.Shell_NotifyIconW.argtypes = [wintypes.DWORD,
+                                            ctypes.POINTER(_TrayNotifyIconData)]
+        shell.Shell_NotifyIconW.restype = wintypes.BOOL
+        self._shell = shell
+        u.CreatePopupMenu.restype = wintypes.HANDLE
+        u.AppendMenuW.argtypes = [wintypes.HANDLE, wintypes.UINT, ctypes.c_size_t,
+                                  wintypes.LPCWSTR]
+        u.TrackPopupMenu.argtypes = [wintypes.HANDLE, wintypes.UINT, ctypes.c_int,
+                                     ctypes.c_int, ctypes.c_int, wintypes.HWND,
+                                     wintypes.LPVOID]
+        u.TrackPopupMenu.restype = wintypes.UINT
+        u.DestroyMenu.argtypes = [wintypes.HANDLE]
+        u.SetForegroundWindow.argtypes = [wintypes.HWND]
+        u.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+        u.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                                   wintypes.LPARAM]
+        u.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+        u.RegisterWindowMessageW.restype = wintypes.UINT
+        self._u = u
+        self._taskbar_msg = u.RegisterWindowMessageW("TaskbarCreated")
+        self._wndproc_ref = _TRAY_WNDPROC(self._wndproc)
+        hinst = k.GetModuleHandleW(None)
+        self._hinst = hinst
+        wc = _TrayWindowClass()
+        wc.lpfnWndProc = self._wndproc_ref
+        wc.hInstance = hinst
+        wc.lpszClassName = self._class
+        if not u.RegisterClassW(ctypes.byref(wc)):
+            raise RuntimeError("could not register tray window class")
+        hwnd = u.CreateWindowExW(0, self._class, APP_NAME, 0, 0, 0, 0, 0,
+                                 None, None, hinst, None)
+        if not hwnd:
+            u.UnregisterClassW(self._class, hinst)
+            raise RuntimeError("could not create tray window")
+        self._hwnd = hwnd
+        self._hicon = u.LoadImageW(None, resource_path("spaceflex.ico"), self.IMAGE_ICON,
+                                   0, 0, self.LR_LOADFROMFILE)
+        if not self._hicon:
+            self._hicon = u.LoadIconW(None, ctypes.c_void_p(self.IDI_APPLICATION))
+        if not self._add_icon():
+            self.stop()
+            raise RuntimeError("could not add tray icon")
+        self.ok = True
+
+    def _wndproc(self, hwnd, msg, wparam, lparam):
+        u = self._u
+        try:
+            if msg == self._taskbar_msg:
+                self._icon_added = False
+                self._add_icon()
+                return 0
+            if msg == self.WM_TRAY:
+                event = lparam & 0xFFFF
+                if event == self.WM_LBUTTONDBLCLK:
+                    self._actions.put("open")
+                elif event in (self.WM_RBUTTONUP, self.WM_CONTEXTMENU):
+                    self._actions.put("menu")
+                return 0
+            if msg == self.WM_CLOSE:
+                return 0
+            if msg == self.WM_DESTROY:
+                self._remove_icon()
+                return 0
+        except Exception:
+            log_event("tray message failed")
+            return 0
+        return u.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def _nid(self):
+        nid = self.NOTIFYICONDATAW()
+        nid.cbSize = ctypes.sizeof(self.NOTIFYICONDATAW)
+        nid.hWnd = self._hwnd
+        nid.uID = 1
+        nid.uFlags = self.NIF_MESSAGE | self.NIF_ICON | self.NIF_TIP
+        nid.uCallbackMessage = self.WM_TRAY
+        nid.hIcon = self._hicon
+        nid.szTip = (self.tooltip or APP_NAME)[:127]
+        return nid
+
+    def _add_icon(self):
+        if self._icon_added or not self._hwnd:
+            return False
+        nid = self._nid()
+        self._icon_added = bool(self._shell.Shell_NotifyIconW(self.NIM_ADD, ctypes.byref(nid)))
+        return self._icon_added
+
+    def _remove_icon(self):
+        if not self._icon_added or not self._hwnd:
+            return
+        nid = self._nid()
+        self._shell.Shell_NotifyIconW(self.NIM_DELETE, ctypes.byref(nid))
+        self._icon_added = False
+
+    def drain_actions(self):
+        """Run queued tray actions on the Tk thread. Never call this from WNDPROC."""
+        while True:
+            try:
+                action = self._actions.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                if action == "open":
+                    if self._on_open:
+                        self._on_open()
+                elif action == "menu":
+                    self._show_menu()
+                elif action == "undo":
+                    if self._on_undo:
+                        self._on_undo()
+                elif action == "quit":
+                    if self._on_quit:
+                        self._on_quit()
+            except Exception:
+                log_event("tray callback failed")
+
+    def _show_menu(self):
+        hwnd = self._hwnd
+        if not hwnd:
+            return
+        u = self._u
+        cmd = 0
+        menu = u.CreatePopupMenu()
+        try:
+            u.AppendMenuW(menu, self.MF_STRING, 1, "Open")
+            u.AppendMenuW(menu, self.MF_STRING, 2, "Undo last boost")
+            u.AppendMenuW(menu, self.MF_SEPARATOR, 0, None)
+            u.AppendMenuW(menu, self.MF_STRING, 3, "Quit")
+            pt = wintypes.POINT()
+            u.GetCursorPos(ctypes.byref(pt))
+            u.SetForegroundWindow(hwnd)
+            cmd = u.TrackPopupMenu(menu, self.TPM_RETURNCMD | self.TPM_RIGHTBUTTON |
+                                   self.TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, None)
+            u.PostMessageW(hwnd, 0, 0, 0)
+        finally:
+            u.DestroyMenu(menu)
+        if cmd == 1 and self._on_open:
+            self._on_open()
+        elif cmd == 2 and self._on_undo:
+            self._on_undo()
+        elif cmd == 3 and self._on_quit:
+            self._on_quit()
+
+    def stop(self):
+        self.ok = False
+        hwnd = self._hwnd
+        if not hwnd:
+            return
+        try:
+            self._remove_icon()
+            if self._u.DestroyWindow(hwnd):
+                self._hwnd = None
+                if self._hicon:
+                    self._u.DestroyIcon(self._hicon)
+                    self._hicon = None
+            self._u.UnregisterClassW(self._class, self._hinst)
+        except Exception:
+            pass
+        self._hwnd = None
 
 
 class MAGCOLOREFFECT(ctypes.Structure):
@@ -2389,6 +2658,11 @@ class App(ctk.CTk):
         self._closing = False
         self._diag_after = None
         self.settings = load_settings()
+        self._start_toggles = []
+        self._autostart_state = bool(self.settings.get("display", {}).get("autostart", False))
+        self._autostart_busy = False
+        self._tray = None
+        self._quitting = False
         # the last probe answer, kept in settings so a crash before detection still reports
         # the adapter the machine had last time
         self._gpu_label = self.settings.get("gpu") or "UNKNOWN"
@@ -2442,13 +2716,19 @@ class App(ctk.CTk):
         self.after(400, self.tick)
         self.after(500, self.pulse)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.after(120, self._poll_tray)
+        if self.tray_enabled():
+            self.start_tray()
+        self._sync_tray_toggle()
+        self._update_tray_note()
+        self.after(120, self.refresh_autostart)
         threading.Thread(target=self.watch_games, daemon=True).start()
         self.after(900, lambda: self.refresh_display(save=False))
         self.after(1400, self.check_license)
         if UPDATE_CONFIG["check_on_start"]:
             self.after(3500, self.check_updates)
         if "--minimized" in sys.argv:
-            self.after(300, self.iconify)
+            self.after(300, self._start_minimized)
         else:
             self.boot_sequence()
 
@@ -2648,6 +2928,14 @@ class App(ctk.CTk):
         self.ram_status = ctk.CTkLabel(p, text="TRIMS IDLE MEMORY BACK TO WINDOWS", font=MONO_S,
                                        text_color=MUTED, wraplength=240, justify="left")
         self.ram_status.pack(anchor="w", padx=16, pady=(4, 8))
+        bgrow = ctk.CTkFrame(p, fg_color="transparent")
+        bgrow.pack(fill="x", padx=16, pady=(0, 14))
+        self.ov_start = Toggle(bgrow, on=self._autostart_state)
+        self.ov_start.pack(side="left")
+        self.ov_start.on_flip = self.set_autostart
+        self._start_toggles.append(self.ov_start)
+        ctk.CTkLabel(bgrow, text="START WITH WINDOWS", font=MONO_S, text_color=MUTED).pack(
+            side="left", padx=(10, 0))
 
         row3 = ctk.CTkFrame(fr, fg_color="transparent")
         row3.pack(fill="x", padx=21)
@@ -3646,8 +3934,9 @@ class App(ctk.CTk):
         self.display_on.pack(side="left")
         ctk.CTkLabel(row, text="APPLY TO SCREEN", font=MONO, text_color=TEXT).pack(
             side="left", padx=(10, 24))
-        self.autostart = Toggle(row, on=bool(d.get("autostart", False)))
+        self.autostart = Toggle(row, on=self._autostart_state)
         self.autostart.pack(side="left")
+        self._start_toggles.append(self.autostart)
         ctk.CTkLabel(row, text="START WITH WINDOWS", font=MONO, text_color=TEXT).pack(
             side="left", padx=(10, 0))
         row2 = ctk.CTkFrame(p, fg_color="transparent")
@@ -3776,18 +4065,194 @@ class App(ctk.CTk):
     def save_display(self):
         self._sj = None
         self.settings["display"] = {"values": self.dv, "apply": self.display_on.get(),
-                                    "autostart": self.autostart.get()}
+                                    "autostart": bool(self._autostart_state)}
         try:
             save_settings(self.settings)
         except OSError:
             pass
 
+    # ---- background mode: start with Windows and close to tray
+    def _bg_cfg(self):
+        bg = self.settings.get("background")
+        return dict(bg) if isinstance(bg, dict) else {}
+
+    def tray_enabled(self):
+        """Tray mode inherits PROFILES: it needs a non-expired licence."""
+        return self.access != "expired" and bool(self._bg_cfg().get("tray"))
+
+    def _sync_start_toggles(self):
+        for t in getattr(self, "_start_toggles", []):
+            try:
+                t.set_state(self._autostart_state)
+            except Exception:
+                pass
+
+    def refresh_autostart(self):
+        """Read HKCU Run off the Tk thread so the toggles show Windows' real state."""
+        self.background_scan("autostart", autostart_enabled, self._autostart_loaded)
+
+    def _autostart_loaded(self, found):
+        if found is None:
+            return
+        self._autostart_state = bool(found)
+        self._sync_start_toggles()
+
     def set_autostart(self, state):
-        if not write_autostart(state):
-            self.autostart.is_on = not state
-            self.autostart._paint()
-            messagebox.showerror(APP_NAME, "Could not change the Windows startup entry.")
+        if getattr(self, "_autostart_busy", False):
+            self._sync_start_toggles()
+            return
+        self._autostart_busy = True
+        want = bool(state)
+
+        def done(ok):
+            self._autostart_busy = False
+            if ok:
+                self._autostart_state = want
+                self._sync_start_toggles()
+                self.save_display()
+            else:
+                self._sync_start_toggles()
+                messagebox.showerror(APP_NAME, "Could not change the Windows startup entry.")
+
+        # same kind as the startup read, so a slow read cannot overwrite this write
+        self.background_scan("autostart", lambda: write_autostart(want), done)
+
+    def _sync_tray_toggle(self):
+        if not hasattr(self, "tray_toggle"):
+            return
+        allowed = self.access != "expired"
+        try:
+            self.tray_toggle.configure(state="normal" if allowed else "disabled")
+            self.tray_toggle.set_state(allowed and bool(self._bg_cfg().get("tray"))
+                                       and self._tray is not None)
+        except Exception:
+            pass
+
+    def _update_tray_note(self):
+        if not hasattr(self, "tray_note"):
+            return
+        if self.access == "expired":
+            text, color = "TRAY MODE IS PART OF PROFILES - NEEDS A FULL LICENSE", MUTED
+        elif self._tray is not None:
+            text = "CLOSING THE WINDOW HIDES IT TO THE TRAY. QUIT FROM THE TRAY MENU."
+            color = ACCENT
+        else:
+            text = "OFF: CLOSING EXITS. ON: CLOSING HIDES TO THE TRAY - QUIT FROM ITS MENU."
+            color = MUTED
+        try:
+            self.tray_note.configure(text=text, text_color=color)
+        except Exception:
+            pass
+
+    def set_tray(self, state):
+        if self.access == "expired":
+            self._sync_tray_toggle()
+            self._update_tray_note()
+            return
+        want = bool(state)
+        if want and not self.start_tray():
+            self._sync_tray_toggle()
+            if hasattr(self, "tray_note"):
+                self.tray_note.configure(text="SYSTEM TRAY UNAVAILABLE - CLOSING WILL EXIT",
+                                         text_color=ALERT)
+            return
+        bg = self._bg_cfg()
+        bg["tray"] = want
+        self.settings["background"] = bg
+        try:
+            save_settings(self.settings)
+        except Exception:
+            pass
+        if not want:
+            self.stop_tray()
+        self._sync_tray_toggle()
+        self._update_tray_note()
+
+    def start_tray(self):
+        if self._tray is not None:
+            return True
+        if os.name != "nt":
+            return False
+        try:
+            self._tray = TrayIcon(APP_NAME, self.tray_open, self.tray_undo, self.tray_quit)
+        except Exception:
+            log_event("tray unavailable")
+            self._tray = None
+            return False
+        return True
+
+    def _poll_tray(self):
+        """Drain tray actions on the Tk thread. WNDPROC only queues them."""
+        if self._closing:
+            return
+        tray = self._tray
+        if tray is not None:
+            try:
+                tray.drain_actions()
+            except Exception:
+                log_event("tray action failed")
+        if not self._closing:
+            self.after(100, self._poll_tray)
+
+    def stop_tray(self):
+        tray, self._tray = self._tray, None
+        if tray is not None:
+            try:
+                tray.stop()
+            except Exception:
+                pass
+
+    def hide_to_tray(self):
+        try:
+            log_event("hidden to tray")
+            self.withdraw()
+        except tk.TclError:
+            pass
+
+    def tray_open(self):
+        try:
+            self.deiconify()
+            self.state("normal")
+            self.lift()
+            self.attributes("-topmost", True)
+            self.after(150, lambda: self.attributes("-topmost", False))
+            self.focus_force()
+        except tk.TclError:
+            pass
+
+    def tray_undo(self):
+        if self.prev_plan or self._gm_saved:
+            log_event("tray undo")
+            self.restore()
+        elif getattr(self, "undo_entry", None):
+            log_event("tray undo")
+            self.undo_last_session()
+        else:
+            self.notify("NOTHING TO UNDO")
+
+    def tray_quit(self):
+        log_event("tray quit")
+        self.quit_app()
+
+    def _start_minimized(self):
+        if self._tray is not None:
+            self.hide_to_tray()
+        else:
+            self.iconify()
+
+    def quit_app(self):
+        self._quitting = True
+        self._exit_app()
+
+    def _exit_app(self):
+        if self._closing:
+            return
+        log_event("exit")
+        self._closing = True
         self.save_display()
+        self.stop_tray()
+        self.effect.shutdown()
+        self.destroy()
 
     def report_callback_exception(self, exc, val, tb):
         # Tk catches callback errors itself; without this they only reach a console a
@@ -3825,11 +4290,10 @@ class App(ctk.CTk):
         self.diag_lbl.configure(text="COPY DIAGNOSTICS", text_color=MUTED)
 
     def on_close(self):
-        log_event("exit")
-        self._closing = True
-        self.save_display()
-        self.effect.shutdown()
-        self.destroy()
+        if not self._quitting and self.tray_enabled() and self.start_tray():
+            self.hide_to_tray()
+            return
+        self._exit_app()
 
     # ---- licensing
     def compute_access(self):
@@ -3863,6 +4327,13 @@ class App(ctk.CTk):
             self.access_lbl.configure(text=f"V{APP_VERSION}   ·   {self.access_label()}")
         if hasattr(self, "lic_badge"):
             self.render_license()
+        if hasattr(self, "tray_toggle"):
+            if self.access == "expired":
+                self.stop_tray()
+            elif self.tray_enabled() and self._tray is None:
+                self.start_tray()
+            self._sync_tray_toggle()
+            self._update_tray_note()
 
     def pg_license(self, fr):
         self.head(fr, "LICENSE", "ONE KEY - ACTIVATE ONCE AND IT STAYS ACTIVATED")
@@ -4730,6 +5201,20 @@ class App(ctk.CTk):
     # ---- startup
     def pg_start(self, fr):
         self.head(fr, "STARTUP", "CHOOSE WHAT LAUNCHES AT SIGN-IN. NOTHING IS UNINSTALLED.")
+        p = self.panel(fr, "Background")
+        self.start_win = self._toggle_row(p, "Start with Windows", on=self._autostart_state)
+        self.start_win.on_flip = self.set_autostart
+        self._start_toggles.append(self.start_win)
+        self.tray_toggle = self._toggle_row(
+            p, "Keep running in the tray when the window closes",
+            on=self.access != "expired" and bool(self._bg_cfg().get("tray")))
+        self.tray_toggle.on_flip = self.set_tray
+        if self.access == "expired":
+            self.tray_toggle.configure(state="disabled")
+        self.tray_note = ctk.CTkLabel(p, text="", font=MONO_S, text_color=MUTED,
+                                      wraplength=640, justify="left")
+        self.tray_note.pack(anchor="w", padx=14, pady=(0, 10))
+        self._update_tray_note()
         button(fr, "REFRESH", width=110, command=self.refresh_startup).pack(anchor="w", padx=26)
         self.slist = ctk.CTkScrollableFrame(fr, fg_color=PANEL, corner_radius=RADIUS, border_width=1,
                                             border_color=BORDER)
