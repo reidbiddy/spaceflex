@@ -2685,6 +2685,10 @@ class App(ctk.CTk):
         self._watch = ()
         self._auto_seen = {}        # image name -> consecutive polls seen; 2 fires a profile
         self._auto_primed = False
+        # auto-applied profiles waiting for their game to exit before RESTORE runs
+        self._auto_sessions = []
+        self._auto_restore_pending = False
+        self._auto_restore_label = ""
 
         builders = {name: getattr(self, method) for name, method in PAGE_BUILDERS.items()}
         if devtools_enabled():
@@ -3381,6 +3385,11 @@ class App(ctk.CTk):
 
     def _boost_done(self):
         self._boost_active = max(0, self._boost_active - 1)
+        if self._boost_active == 0 and getattr(self, "_auto_restore_pending", False):
+            label = getattr(self, "_auto_restore_label", "GAME") or "GAME"
+            finish = getattr(self, "_watch_restore_exited", None)
+            if finish is not None:
+                finish(label)
 
     def _run_worker(self, fn, *args):
         """Start a boost or restore worker, counted as in flight so self-firing waits."""
@@ -3492,6 +3501,7 @@ class App(ctk.CTk):
         self.pf_gpu = self._toggle_row(p, "High performance GPU (game .exe only)", on=False)
         self.pf_gpu.on_flip = self.set_profile_gpu
         self.pf_auto = self._toggle_row(p, "Apply this profile when the game starts", on=False)
+        self.pf_restore = self._toggle_row(p, "Restore when the game exits (auto only)", on=False)
         ctk.CTkLabel(p, text="THE GPU SETTING IS A WINDOWS GRAPHICS PREFERENCE - IT STAYS SET "
                              "UNTIL YOU TURN IT OFF, AND OFF MEANS LET WINDOWS DECIDE",
                      font=MONO_S, text_color=MUTED, wraplength=640, justify="left").pack(
@@ -3587,6 +3597,7 @@ class App(ctk.CTk):
                               "plan": self.pf_plan.get(), "gamemode": self.pf_gm.get(),
                               "boost": self.pf_boost.get(), "gpu": gpu,
                               "auto": self.pf_auto.get(),
+                              "restore": self.pf_restore.get(),
                               "close": [n for cb, names in self.pf_close.values()
                                         if cb.get() for n in names]})
         save_profiles(self.profiles)
@@ -3608,6 +3619,9 @@ class App(ctk.CTk):
             ctk.CTkLabel(r, text=f"   {pf['process']}", font=MONO_S, text_color=MUTED).pack(side="left")
             if pf.get("auto"):
                 ctk.CTkLabel(r, text="   AUTO", font=MONO_S, text_color=ACCENT).pack(side="left")
+            if pf.get("auto") and pf.get("restore"):
+                ctk.CTkLabel(r, text="   RESTORE", font=MONO_S,
+                             text_color=LINE2).pack(side="left")
             if pf.get("gpu"):
                 lbl = ctk.CTkLabel(r, text="   GPU ...", font=MONO_S, text_color=MUTED)
                 lbl.pack(side="left")
@@ -3694,9 +3708,17 @@ class App(ctk.CTk):
 
     def _publish_watch(self):
         """Hand the watcher a plain snapshot: it must never read self.profiles off-thread."""
-        self._watch = tuple(
-            (pf["process"].strip().lower(), self._watch_path(pf.get("path")))
-            for pf in self._armed_profiles())
+        watch = [(pf["process"].strip().lower(), self._watch_path(pf.get("path")))
+                 for pf in self._armed_profiles()]
+        names = {name for name, _path in watch}
+        # an auto-applied profile must keep being watched until its game exits, even if
+        # the profile is edited or deleted while the game is still running
+        for session in getattr(self, "_auto_sessions", []):
+            name = session.get("process") or ""
+            if name and name not in names:
+                watch.append((name, session.get("path") or ""))
+                names.add(name)
+        self._watch = tuple(watch)
 
     def set_watch(self, on):
         self.settings["profiles"] = {**self.settings.get("profiles", {}), "watch": bool(on)}
@@ -3736,6 +3758,41 @@ class App(ctk.CTk):
                 exes.setdefault(name, set()).add(exe)
         return seen, exes
 
+    def _watch_sessions_running(self, sessions, seen, exes):
+        """Remove auto-fired sessions whose game exited; return their profile names."""
+        if not sessions:
+            return []
+        exited, keep = [], []
+        for session in list(sessions):
+            name = session.get("process") or ""
+            want = session.get("path") or ""
+            exes_seen = exes.get(name) or set()
+            running = bool(name and name in seen and not (
+                want and exes_seen and want not in exes_seen))
+            (keep if running else exited).append(session)
+        if exited:
+            sessions[:] = keep
+        return [s.get("name") or s.get("process") or "game" for s in exited]
+
+    def _watch_schedule_restore(self, exited):
+        """Restore once after the last auto game exits, waiting out a live boost."""
+        label = ", ".join(dict.fromkeys(str(n).upper() for n in exited if n)) or "GAME"
+        if getattr(self, "_boost_active", 0):
+            self._auto_restore_pending = True
+            self._auto_restore_label = label
+            return
+        self._watch_restore_exited(label)
+
+    def _watch_restore_exited(self, label="GAME"):
+        self._auto_restore_pending = False
+        self._auto_restore_label = ""
+        if getattr(self, "_auto_sessions", None):
+            return
+        if self.prev_plan or self._gm_saved:
+            self.notify(f"{label} EXITED - RESTORING PROFILE")
+            log_event("auto restore requested")
+            self.restore()
+
     def _watch_poll(self, seen, exes):
         """Apply at most one profile per poll, from a name seen in two consecutive polls."""
         # image name -> the .exe to check against, "" when unknown. An .exe from any
@@ -3744,6 +3801,13 @@ class App(ctk.CTk):
         paths = {}
         for seen_name, seen_path in self._watch:
             paths[seen_name] = paths.get(seen_name) or seen_path
+        sessions = getattr(self, "_auto_sessions", None)
+        if sessions:
+            exited = self._watch_sessions_running(sessions, seen, exes)
+            if exited:
+                self._publish_watch()
+                if not sessions:
+                    self._watch_schedule_restore(exited)
         if not (self._watch and self.watch_on.get() and self.access != "expired"):
             self._auto_seen, self._auto_primed = {}, False
             return
@@ -3792,6 +3856,13 @@ class App(ctk.CTk):
         """
         note = "  (GENERIC NAME - CONFIRM THE GAME PATH)" if generic_name else ""
         self.notify(f"{pf['name'].upper()} STARTED - APPLYING PROFILE{note}")
+        sessions = getattr(self, "_auto_sessions", None)
+        if (sessions is not None and pf.get("restore")
+                and (pf.get("plan") or pf.get("gamemode"))):
+            proc = (pf.get("process") or "").strip().lower()
+            sessions.append({"name": pf.get("name") or proc, "process": proc,
+                             "path": self._watch_path(pf.get("path"))})
+            self._publish_watch()
         self.start_boost(pf.get("plan", False), pf.get("gamemode", False), [], None,
                          pf["process"] if pf.get("boost") else None,
                          pf.get("path") if pf.get("gpu") else None,
