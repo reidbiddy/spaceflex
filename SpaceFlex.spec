@@ -22,8 +22,21 @@ for pkg in ("customtkinter", "psutil"):
     datas += pkg_datas
     binaries += pkg_binaries
     hiddenimports += pkg_hidden
-# bundled so resource_path() finds the window icon inside the onefile archive
-datas += [(ICON, ".")]
+PREVIEW = os.path.join(HERE, "assets", "preview.jpg")
+CREDITS = os.path.join(HERE, "assets", "CREDITS.md")
+if not os.path.isfile(PREVIEW):
+    raise SystemExit(
+        f"Missing {PREVIEW} - it is the Display page's bundled real-game preview "
+        "image (CC BY 3.0); refusing to build without it."
+    )
+if not os.path.isfile(CREDITS):
+    raise SystemExit(
+        f"Missing {CREDITS} - it carries the CC BY 3.0 attribution for the bundled "
+        "Display preview image; refusing to build without it."
+    )
+
+# bundled so resource_path() finds the window icon and preview inside the onefile archive
+datas += [(ICON, "."), (PREVIEW, "assets"), (CREDITS, "assets")]
 
 a = Analysis(
     [SRC],

@@ -3,10 +3,12 @@ Fettle - premium PC optimizer with Game Mode (Windows)
 (the repo, exe, config folder and updater keep their original SpaceFlex names so
 existing installs, licences and settings carry over)
 Requires: pip install psutil customtkinter pillow
-Build:    pyinstaller --onefile --windowed --collect-all customtkinter --collect-all psutil
-          --icon spaceflex.ico --add-data "spaceflex.ico;." --name SpaceFlex spaceflex.py
-Optional: drop a photo named preview.jpg next to spaceflex.py (or the built .exe), or in an
-          "assets" folder beside it, to use it as the Display page's before/after preview.
+Build:    python release.py --dry-run  (or python -m PyInstaller --noconfirm SpaceFlex.spec;
+          the spec bundles customtkinter, psutil, spaceflex.ico, assets/preview.jpg and
+          assets/CREDITS.md)
+Preview:  the Display page ships with a real SuperTuxKart screenshot (CC BY 3.0, see
+          assets/CREDITS.md). Drop a photo named preview.jpg next to spaceflex.py (or the
+          built .exe), or in an "assets" folder beside it, to use your own instead.
 Dev:      python spaceflex.py --dev    (adds the DEV TOOLS page; never ship a build using it)
 """
 import ctypes
@@ -1757,9 +1759,8 @@ def process(im, m, off):
 
 
 def make_scene(w, h, seed=7):
-    # a generated dawn-over-mountains landscape, built in photographic layers
-    # (gradient sky, soft glow, blurred clouds, hazy ridgelines, water, grain, vignette)
-    # rather than flat cartoon shapes - used only when no real preview.jpg is supplied.
+    # last-resort fallback only: a drawn dawn landscape used when neither a user photo nor
+    # the bundled SuperTuxKart preview asset can be loaded.
     rnd = random.Random(seed)
     im = Image.new("RGB", (w, h))
     d = ImageDraw.Draw(im)
@@ -1847,8 +1848,26 @@ def make_scene(w, h, seed=7):
     return im
 
 
+BUNDLED_PREVIEW = os.path.join("assets", "preview.jpg")
 PHOTO_CANDIDATES = ("preview.jpg", "preview.jpeg", "preview.png",
-                    os.path.join("assets", "preview.jpg"), os.path.join("assets", "preview.png"))
+                    os.path.join("assets", "preview.jpg"), os.path.join("assets", "preview.jpeg"),
+                    os.path.join("assets", "preview.png"))
+PREVIEW_CREDIT = "SUPERTUXKART (CC BY 3.0)"
+PREVIEW_AUTHOR = "STK dev team"
+PREVIEW_SOURCE_URL = (
+    "https://commons.wikimedia.org/wiki/File:Supertuxkart-0.9-screenshot-2.jpg")
+PREVIEW_LICENSE_URL = "https://creativecommons.org/licenses/by/3.0/"
+
+
+def preview_credit_text():
+    return ("Preview image: SuperTuxKart in-game screenshot\n"
+            f"Author: {PREVIEW_AUTHOR}\n"
+            f"Source: {PREVIEW_SOURCE_URL}\n"
+            "License: Creative Commons Attribution 3.0 Unported (CC BY 3.0)\n"
+            f"{PREVIEW_LICENSE_URL}\n"
+            "Changes: center-cropped and resized for the preview; color grading is applied live.\n\n"
+            f"To use your own photo, drop preview.jpg (or .jpeg / .png) next to {APP_NAME} "
+            "or in an assets folder beside it.")
 
 
 def app_dir():
@@ -1859,30 +1878,48 @@ def app_dir():
         return os.getcwd()
 
 
+def _preview_from(path, w, h):
+    try:
+        with Image.open(path) as src:
+            im = src.convert("RGB")
+        sw, sh = im.size
+        target, ratio = w / h, sw / sh
+        if ratio > target:
+            nw = int(sh * target)
+            x0 = (sw - nw) // 2
+            im = im.crop((x0, 0, x0 + nw, sh))
+        else:
+            nh = int(sw / target)
+            y0 = (sh - nh) // 2
+            im = im.crop((0, y0, sw, y0 + nh))
+        return im.resize((w, h), Image.LANCZOS)
+    except Exception:
+        return None
+
+
 def load_base_scene(w, h):
-    # Lets anyone selling this swap in a real photo: drop a file named preview.jpg (or .png)
-    # next to the script/exe, or in an "assets" subfolder, and it replaces the generated scene.
-    # No photo ships with SpaceFlex by default, since a photo pulled from the web could carry
-    # a license that does not allow reselling it inside paid software.
+    """Return (image, source) for the DISPLAY preview.
+
+    source is "user" for a preview.jpg/.jpeg/.png beside the app (or in an assets folder
+    beside it), "bundled" for the shipped SuperTuxKart screenshot (CC BY 3.0, see
+    assets/CREDITS.md), or "generated" for the drawn fallback if neither can be loaded.
+    """
+    bundled = resource_path(BUNDLED_PREVIEW)
+    bundled_key = os.path.normcase(os.path.abspath(bundled))
     for name in PHOTO_CANDIDATES:
         path = os.path.join(app_dir(), name)
-        if os.path.isfile(path):
-            try:
-                im = Image.open(path).convert("RGB")
-                sw, sh = im.size
-                target, src = w / h, sw / sh
-                if src > target:
-                    nw = int(sh * target)
-                    x0 = (sw - nw) // 2
-                    im = im.crop((x0, 0, x0 + nw, sh))
-                else:
-                    nh = int(sw / target)
-                    y0 = (sh - nh) // 2
-                    im = im.crop((0, y0, sw, y0 + nh))
-                return im.resize((w, h), Image.LANCZOS), True
-            except Exception:
-                pass
-    return make_scene(w, h), False
+        if not os.path.isfile(path):
+            continue
+        if os.path.normcase(os.path.abspath(path)) == bundled_key:
+            continue  # the shipped asset itself when running from a source checkout
+        im = _preview_from(path, w, h)
+        if im is not None:
+            return im, "user"
+    if os.path.isfile(bundled):
+        im = _preview_from(bundled, w, h)
+        if im is not None:
+            return im, "bundled"
+    return make_scene(w, h), "generated"
 
 
 def load_settings():
@@ -4364,7 +4401,7 @@ class App(ctk.CTk):
         self.head(fr, "DISPLAY", "LIVE SCREEN COLOR GRADING - WORKS ON ANY GRAPHICS CARD")
 
         p = self.panel(fr, "Preview")
-        self.base, self.using_photo = load_base_scene(PW, PH)
+        self.base, self.preview_source = load_base_scene(PW, PH)
         self.pv = tk.Canvas(p, width=PW, height=PH, bg=PANEL, highlightthickness=0,
                             cursor="sb_h_double_arrow")
         self.pv.pack(padx=14, pady=(0, 4))
@@ -4383,10 +4420,20 @@ class App(ctk.CTk):
         foot.pack(fill="x", padx=14, pady=(4, 12))
         ctk.CTkLabel(foot, text="DRAG TO COMPARE BEFORE AND AFTER", font=MONO_S,
                      text_color=MUTED).pack(side="left")
-        src_text = ("USING YOUR OWN preview.jpg" if self.using_photo else
-                    f"SAMPLE SCENE - DROP A PHOTO NAMED preview.jpg NEXT TO "
-                    f"{APP_NAME.upper()} TO USE YOUR OWN")
-        ctk.CTkLabel(foot, text=src_text, font=MONO_S, text_color=MUTED).pack(side="right")
+        if self.preview_source == "user":
+            src_text = "USING YOUR OWN PREVIEW IMAGE"
+        elif self.preview_source == "bundled":
+            src_text = f"{PREVIEW_CREDIT} - CLICK FOR CREDIT | YOUR OWN: preview.jpg"
+        else:
+            src_text = f"DROP preview.jpg NEXT TO {APP_NAME.upper()} TO USE YOUR OWN"
+        src_lbl = ctk.CTkLabel(foot, text=src_text, font=MONO_S, text_color=MUTED)
+        src_lbl.pack(side="right")
+        if self.preview_source == "bundled":
+            src_lbl.configure(cursor="hand2")
+            src_lbl.bind("<Button-1>", lambda e: messagebox.showinfo(
+                "PREVIEW IMAGE CREDIT", preview_credit_text()))
+            src_lbl.bind("<Enter>", lambda e: src_lbl.configure(text_color=TEXT))
+            src_lbl.bind("<Leave>", lambda e: src_lbl.configure(text_color=MUTED))
 
         p = self.panel(fr, "Presets")
         row = ctk.CTkFrame(p, fg_color="transparent")

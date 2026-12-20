@@ -30,6 +30,12 @@ VER_RE = re.compile(r'^APP_VERSION = "([0-9]+(?:\.[0-9]+)*)"$', re.M)
 NAME_RE = re.compile(r'^APP_NAME = "([^"]+)"$', re.M)
 REPO_RE = re.compile(r'"github_repo":\s*"([^"]*)"')
 NUMVER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
+PREVIEW_CREDIT_NOTE = (
+    "DISPLAY preview image: SuperTuxKart in-game screenshot by STK dev team, CC BY 3.0 "
+    "(https://creativecommons.org/licenses/by/3.0/). "
+    "Source: https://commons.wikimedia.org/wiki/File:Supertuxkart-0.9-screenshot-2.jpg. "
+    "Center-cropped and resized in the app. Drop preview.jpg next to SpaceFlex.exe to use your own."
+)
 
 
 def read_source():
@@ -211,7 +217,7 @@ def publish(repo, version):
     else:
         rc = run([gh, "release", "create", tag, EXE, "--repo", repo,
                   "--title", f"{name} {version}",
-                  "--notes", f"{name} {version}"]).returncode
+                  "--notes", f"{name} {version}\n\n{PREVIEW_CREDIT_NOTE}"]).returncode
     if rc != 0:
         sys.exit("Publishing failed - check the output above")
     print(f"\nPublished {tag} to {repo}. {name} offers this build on its next launch.")
