@@ -52,7 +52,7 @@ except ImportError:
 APP_NAME = "Fettle"
 APP_TAGLINE = "PRECISION SYSTEM TUNING"
 LEGACY_NAME = "SpaceFlex"        # repo/exe/config/registry identity; see AGENTS.md
-APP_VERSION = "2.9.6"
+APP_VERSION = "2.9.7"
 
 # Compatibility identity: these strings are install data, not branding. Settings, licences,
 # trial anchors, the undo journal, the mutex, power-plan detection and support paths all
