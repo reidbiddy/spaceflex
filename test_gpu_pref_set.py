@@ -82,6 +82,7 @@ class GpuPrefSetTest(unittest.TestCase):
         self.target = sf.gpu_pref_target(self.exe)
         self.assertTrue(self.target, "the temp .exe must pass gpu_pref_target")
         self.stored = self.target.upper()       # Windows' own spelling, differently cased
+        self.other = os.path.join(self.dir, "Other.exe").upper()   # a second app's entry
         # _gpu_prefs and gpu_pref_set match paths on normcase. Windows lowercases; fake
         # that so the spelling reuse is proved on every platform, not only on NTFS.
         normcase = mock.patch.object(sf.os.path, "normcase", lambda p: str(p).lower())
@@ -97,12 +98,13 @@ class GpuPrefSetTest(unittest.TestCase):
         return fake
 
     def test_on_writes_high_performance_under_the_spelling_windows_stores(self):
-        fake = self.fake_registry(values={self.stored: "GpuPreference=1;"})
+        fake = self.fake_registry(values={self.other: "GpuPreference=1;",
+                                          self.stored: "GpuPreference=1;"})
         self.assertTrue(sf.gpu_pref_set(self.exe, True))
         self.assertEqual(fake.set_calls, [(self.stored, "GpuPreference=2;", fake.REG_SZ)])
-        self.assertEqual(list(fake.values), [self.stored],
-                         "the write must reuse the stored spelling, not add a second one")
-        self.assertEqual(fake.values[self.stored], "GpuPreference=2;")
+        self.assertEqual(fake.values, {self.stored: "GpuPreference=2;",
+                                       self.other: "GpuPreference=1;"},
+                         "only the matching entry may change, under its existing spelling")
         self.assertEqual(fake.created,
                          [(fake.HKEY_CURRENT_USER, sf.GPUPREF_KEY, fake.KEY_SET_VALUE)])
         self.assertTrue(sf.gpu_pref_is_high(self.exe),
@@ -123,11 +125,13 @@ class GpuPrefSetTest(unittest.TestCase):
         self.assertEqual(fake.values, {self.target: "GpuPreference=2;"})
 
     def test_off_deletes_the_spelling_windows_stores(self):
-        fake = self.fake_registry(values={self.stored: "GpuPreference=2;"})
+        fake = self.fake_registry(values={self.other: "GpuPreference=1;",
+                                          self.stored: "GpuPreference=2;"})
         self.assertTrue(sf.gpu_pref_set(self.exe, False))
         self.assertEqual(fake.deletes, [self.stored])
         self.assertEqual(fake.set_calls, [])
-        self.assertEqual(fake.values, {}, "the stored spelling itself must be removed")
+        self.assertEqual(fake.values, {self.other: "GpuPreference=1;"},
+                         "the stored spelling goes, the other app's entry stays")
         self.assertFalse(sf.gpu_pref_is_high(self.exe))
 
     def test_a_path_windows_cannot_key_is_rejected_before_the_registry_is_opened(self):
@@ -136,6 +140,12 @@ class GpuPrefSetTest(unittest.TestCase):
         self.assertEqual(fake.opens, [], "the key must not even be opened for a path it cannot use")
         self.assertEqual(fake.created, [])
         self.assertEqual(fake.set_calls, [])
+
+    def test_a_missing_exe_is_rejected_before_the_registry_is_opened(self):
+        fake = self.fake_registry()
+        self.assertFalse(sf.gpu_pref_set(os.path.join(self.dir, "Gone.exe"), True))
+        self.assertEqual(fake.opens, [])
+        self.assertEqual(fake.created, [])
 
     def test_a_denied_key_creation_is_reported_as_failure(self):
         fake = self.fake_registry(key_exists=False, deny_create=True)

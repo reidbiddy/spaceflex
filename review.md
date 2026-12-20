@@ -142,8 +142,9 @@ These items were the focus of the rewrite. Each is now addressed in code, so the
   fake `winreg` with one HKCU key behind `gpu_pref_set` and uses a temp `.exe`, so no real
   registry value is read or written. It pins that turning the preference on writes
   `GpuPreference=2;` as a `REG_SZ` under the spelling Windows already stores for that path
-  (a differently-cased request must not add a second entry), that turning it off deletes
-  that same spelling, and that a write or delete Windows accepts but does not apply is
+  (a differently-cased request must not add a second entry), that another app's stored
+  entry is left untouched by both, that turning it off deletes that same spelling, and
+  that a write or delete Windows accepts but does not apply is
   reported as failure by the read-back, as is a denied write or delete. Turning it on for
   a path with no stored choice writes the absolute path, and turning it off when nothing
   is stored reports success without deleting anything. A first-ever write creates the key
