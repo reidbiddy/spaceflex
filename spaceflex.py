@@ -1121,6 +1121,356 @@ def is_launcher_exe(path):
     return os.path.basename(game_path(path)).lower() in LAUNCHER_EXES
 
 
+# ------------------------------------------------------------ game libraries
+# Read-only local detection for Steam, Epic and GOG. All filesystem and registry
+# access happens in a worker; the UI gets a plain list of {name, exe, source, process}.
+_GAME_SKIP_DIRS = {
+    "redist", "redistributable", "redistributables", "_commonredist", "directx",
+    "vcredist", "support", "installer", "installers", "tools", "editor", "sdk",
+    "crashreport", "crashreporter", "crashreports", "easyanticheat", "battleye",
+    "engine", "plugins", "prerequisites", "prereq", "dotnet", "physx", "python",
+    "node_modules", "steamworks", "cef", "webhelper",
+}
+_GAME_SKIP_EXE = (
+    "unins", "setup", "install", "redist", "vcredist", "dxsetup", "dxwebsetup",
+    "crash", "report", "helper", "updat", "launcher", "server", "dedicated",
+    "editor", "benchmark", "config", "repair", "cleanup", "prereq", "dotnet",
+    "oalinst", "physx", "python", "node.exe", "cef", "webhelper", "overlay",
+    "easyanticheat", "eac_", "battleye", "be_service", "start_protected",
+    "unitycrash", "unrealcef", "shader", "compile", "zsync", "touchup",
+)
+
+
+def _norm_key(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _vdf_unescape(text):
+    return text.replace("\\\\", "\\")
+
+
+def _vdf_value(pattern, text, default=""):
+    m = re.search(pattern, text, re.I)
+    return _vdf_unescape(m.group(1)) if m else default
+
+
+def _iter_exes(root, max_depth=3, limit=400):
+    """Bounded walk for game executables. Run only on a worker thread."""
+    if not root or not os.path.isdir(root):
+        return
+    stack = [(os.path.abspath(root), 0)]
+    seen = 0
+    while stack:
+        folder, depth = stack.pop()
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            continue
+        entries.sort(key=lambda e: e.name.lower(), reverse=True)
+        for e in entries:
+            seen += 1
+            if seen > limit:
+                return
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    if depth < max_depth and e.name.lower() not in _GAME_SKIP_DIRS:
+                        stack.append((e.path, depth + 1))
+                elif e.is_file(follow_symlinks=False) and e.name.lower().endswith(".exe"):
+                    yield e.path, depth
+            except OSError:
+                continue
+
+
+def best_game_exe(install_dir, name=""):
+    """Pick the most likely game .exe in an install folder, read-only and bounded."""
+    name_words = re.findall(r"[a-z0-9]+", (name or "").lower())
+    name_key = "".join(name_words)
+    best, best_score = "", None
+    for path, depth in _iter_exes(install_dir):
+        base = os.path.basename(path)
+        low = base.lower()
+        if low in LAUNCHER_EXES or any(w in low for w in _GAME_SKIP_EXE):
+            continue
+        stem = low[:-4]
+        stem_words = re.findall(r"[a-z0-9]+", stem)
+        score = -depth * 10
+        if name_key:
+            compact = "".join(stem_words)
+            if (stem == name_key or compact == name_key
+                    or (len(compact) >= 3 and (compact in name_key or name_key in compact))):
+                score += 100
+            else:
+                score += 30 * len(set(name_words) & set(stem_words))
+        try:
+            score += min(os.path.getsize(path), 2_000_000_000) / 100_000_000
+        except OSError:
+            pass
+        key = (score, -len(path), path.lower())
+        if best_score is None or key > best_score:
+            best, best_score = path, key
+    return best
+
+
+def _steam_library_dirs(root):
+    root = os.path.abspath(root)
+    dirs = [root]
+    vdf = os.path.join(root, "steamapps", "libraryfolders.vdf")
+    try:
+        with open(vdf, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return dirs
+    found = []
+    for m in re.finditer(r'"path"\s+"((?:[^"\\]|\\.)*)"', text, re.I):
+        found.append(_vdf_unescape(m.group(1)))
+    # older Steam clients stored numbered library paths without a path key
+    for m in re.finditer(r'^\s*"\d+"\s+"([A-Za-z]:[\\/][^"]+)"\s*$', text, re.M):
+        found.append(_vdf_unescape(m.group(1)))
+    seen = {_norm_key(root)}
+    for p in found:
+        if not p:
+            continue
+        p = p if os.path.isabs(p) else os.path.join(root, p.replace("\\\\", "\\"))
+        try:
+            p = os.path.normpath(p)
+        except (OSError, ValueError):
+            continue
+        key = _norm_key(p)
+        if key not in seen:
+            seen.add(key)
+            dirs.append(p)
+    return dirs
+
+
+def default_steam_roots():
+    """Steam library roots from the registry and the default install folders."""
+    roots = []
+    if winreg:
+        for hive, sub, value in (
+                (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath")):
+            try:
+                with winreg.OpenKey(hive, sub) as k:
+                    p = str(winreg.QueryValueEx(k, value)[0] or "").strip()
+                if p:
+                    roots.append(os.path.normpath(p))
+            except (OSError, TypeError, ValueError):
+                pass
+    for env in ("ProgramFiles(x86)", "ProgramFiles"):
+        base = os.environ.get(env)
+        if base:
+            roots.append(os.path.join(base, "Steam"))
+    out, seen = [], set()
+    for p in roots:
+        key = _norm_key(p)
+        if key not in seen and os.path.isdir(p):
+            seen.add(key)
+            out.append(p)
+    return out
+
+
+def scan_steam_games(steam_root=None):
+    """Read appmanifest_*.acf files from Steam libraries; never modifies Steam data."""
+    roots = default_steam_roots() if steam_root is None else [steam_root]
+    games, done = [], set()
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        for lib in _steam_library_dirs(root):
+            apps = os.path.join(lib, "steamapps")
+            for acf in sorted(glob.glob(os.path.join(apps, "appmanifest_*.acf"))):
+                try:
+                    with open(acf, "r", encoding="utf-8", errors="replace") as f:
+                        text = f.read()
+                except OSError:
+                    continue
+                name = _vdf_value(r'"name"\s+"((?:[^"\\]|\\.)*)"', text).strip()
+                installdir = _vdf_value(r'"installdir"\s+"((?:[^"\\]|\\.)*)"', text).strip()
+                if not installdir:
+                    continue
+                install_dir = os.path.normpath(os.path.join(apps, "common", installdir))
+                key = _norm_key(install_dir)
+                if key in done or not os.path.isdir(install_dir):
+                    continue
+                done.add(key)
+                exe = best_game_exe(install_dir, name)
+                if exe:
+                    games.append({"name": name or os.path.basename(install_dir),
+                                  "exe": exe, "source": "STEAM"})
+    return games
+
+
+def scan_epic_games(manifest_dir=None):
+    """Read Epic Games Launcher .item manifests. Read-only."""
+    if manifest_dir is None:
+        base = os.environ.get("PROGRAMDATA") or r"C:\ProgramData"
+        manifest_dir = os.path.join(base, "Epic", "EpicGamesLauncher", "Data", "Manifests")
+    games = []
+    for path in sorted(glob.glob(os.path.join(manifest_dir, "*.item"))):
+        try:
+            with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
+                data = json.load(f)
+        except (OSError, ValueError, TypeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        name = str(data.get("DisplayName") or "").strip()
+        loc = str(data.get("InstallLocation") or "").strip()
+        if not name or not loc or not os.path.isdir(loc):
+            continue
+        exe = ""
+        launch = str(data.get("LaunchExecutable") or "").strip()
+        if launch:
+            cand = launch if os.path.isabs(launch) else os.path.join(loc, launch.replace("/", os.sep))
+            try:
+                cand = os.path.normpath(cand)
+            except (OSError, ValueError):
+                cand = ""
+            if cand.lower().endswith(".exe") and os.path.isfile(cand):
+                exe = cand
+        if not exe:
+            exe = best_game_exe(loc, name)
+        if exe:
+            games.append({"name": name, "exe": exe, "source": "EPIC"})
+    return games
+
+
+def _gog_registry_entries():
+    """GOG's per-game local registry entries, tolerant of missing keys."""
+    entries = []
+    if not winreg:
+        return entries
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for base in (r"SOFTWARE\WOW6432Node\GOG.com\Games", r"SOFTWARE\GOG.com\Games"):
+            try:
+                root_key = winreg.OpenKey(hive, base)
+            except OSError:
+                continue
+            with root_key:
+                i = 0
+                while True:
+                    try:
+                        sub = winreg.EnumKey(root_key, i)
+                    except OSError:
+                        break
+                    i += 1
+                    try:
+                        with winreg.OpenKey(root_key, sub) as k:
+                            def val(n):
+                                try:
+                                    return str(winreg.QueryValueEx(k, n)[0] or "")
+                                except OSError:
+                                    return ""
+                            entries.append({"name": val("gameName"), "path": val("path"),
+                                            "exe": val("exe"), "launch": val("launchCommand")})
+                    except OSError:
+                        continue
+    return entries
+
+
+def _command_exe(command):
+    command = (command or "").strip()
+    if not command:
+        return ""
+    m = re.match(r'^"([^"]+)"', command)
+    if m:
+        return m.group(1)
+    return command.split()[0]
+
+
+def scan_gog_games(entries=None):
+    """Read GOG local install entries; entries can be passed in tests, else registry."""
+    if entries is None:
+        entries = _gog_registry_entries()
+    games = []
+    for item in entries or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        folder = str(item.get("path") or "").strip()
+        raw_exe = str(item.get("exe") or "").strip()
+        launch = str(item.get("launch") or item.get("launchCommand") or "").strip()
+        exe = ""
+        if raw_exe:
+            cand = raw_exe if os.path.isabs(raw_exe) else (
+                os.path.join(folder, raw_exe) if folder else raw_exe)
+            try:
+                cand = os.path.normpath(cand)
+            except (OSError, ValueError):
+                cand = ""
+            if cand.lower().endswith(".exe") and os.path.isfile(cand):
+                exe = cand
+        if not exe and launch:
+            cand = _command_exe(launch)
+            if cand and not os.path.isabs(cand) and folder:
+                cand = os.path.join(folder, cand)
+            try:
+                cand = os.path.normpath(cand)
+            except (OSError, ValueError):
+                cand = ""
+            if cand.lower().endswith(".exe") and os.path.isfile(cand):
+                exe = cand
+        if not exe and folder and os.path.isdir(folder):
+            exe = best_game_exe(folder, name)
+        if not exe:
+            continue
+        if not name:
+            name = os.path.splitext(os.path.basename(exe))[0]
+        games.append({"name": name, "exe": exe, "source": "GOG"})
+    return games
+
+
+def scan_game_libraries(steam_roots=None, epic_manifests=None, gog_entries=None):
+    """Offline read-only scan of local Steam, Epic and GOG libraries.
+
+    Every source is isolated: a missing store or a bad manifest cannot hide the
+    games found by the others. Returns sorted, de-duplicated game entries.
+    """
+    games = []
+    try:
+        if steam_roots is None:
+            games.extend(scan_steam_games())
+        else:
+            roots = ([steam_roots] if isinstance(steam_roots, (str, bytes, os.PathLike))
+                     else list(steam_roots or []))
+            for root in roots:
+                games.extend(scan_steam_games(root))
+    except Exception:
+        pass
+    try:
+        if epic_manifests is None:
+            games.extend(scan_epic_games())
+        else:
+            dirs = ([epic_manifests] if isinstance(epic_manifests, (str, bytes, os.PathLike))
+                    else list(epic_manifests or []))
+            for d in dirs:
+                games.extend(scan_epic_games(d))
+    except Exception:
+        pass
+    try:
+        games.extend(scan_gog_games(gog_entries))
+    except Exception:
+        pass
+    out, seen = [], set()
+    for g in games:
+        exe = g.get("exe") or ""
+        if not exe:
+            continue
+        try:
+            key = _norm_key(exe)
+        except (OSError, ValueError):
+            key = os.path.normcase(exe)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"name": str(g.get("name") or os.path.basename(exe)),
+                    "exe": exe, "source": str(g.get("source") or ""),
+                    "process": os.path.basename(exe)})
+    out.sort(key=lambda g: (g["name"].lower(), g["exe"].lower()))
+    return out
+
+
 def gpu_pref_exe(path):
     """Absolute path of an existing .exe - launcher or not - or "".
 
@@ -3474,6 +3824,23 @@ class App(ctk.CTk):
                             "LAUNCHES ANYTHING.",
                      font=MONO_S, text_color=MUTED).pack(anchor="w", padx=14, pady=(0, 8))
 
+        p = self.panel(fr, "Installed games")
+        row = ctk.CTkFrame(p, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(0, 8))
+        self.games_btn = button(row, "DETECT GAMES", primary=True, width=150,
+                                command=self.detect_games)
+        self.games_btn.pack(side="left")
+        self.games_status = ctk.CTkLabel(row, text="STEAM, EPIC AND GOG LIBRARIES",
+                                          font=MONO_S, text_color=MUTED)
+        self.games_status.pack(side="left", padx=12)
+        self.games_list = ctk.CTkScrollableFrame(
+            p, height=110, fg_color="transparent", corner_radius=0,
+            scrollbar_fg_color=BG, scrollbar_button_color=BORDER,
+            scrollbar_button_hover_color=MUTED)
+        self.games_list.pack(fill="x", padx=8, pady=(0, 8))
+        ctk.CTkLabel(self.games_list, text="PRESS DETECT GAMES TO FIND LOCAL INSTALLS",
+                     font=MONO_S, text_color=MUTED).pack(anchor="w", padx=6, pady=8)
+
         p = self.panel(fr, "New profile")
         body = ctk.CTkFrame(p, fg_color="transparent")
         body.pack(fill="x", padx=14, pady=(0, 10))
@@ -3524,6 +3891,49 @@ class App(ctk.CTk):
 
         self.build_bench(fr)
         self.render_profiles()
+
+    def detect_games(self):
+        """Scan local Steam, Epic and GOG libraries on a worker thread."""
+        self.games_btn.configure(state="disabled")
+        self.games_status.configure(text="SCANNING STEAM, EPIC AND GOG...", text_color=MUTED)
+        self.background_scan("games", scan_game_libraries, self._games_done)
+
+    def _games_done(self, result):
+        try:
+            self.games_btn.configure(state="normal")
+        except Exception:
+            pass
+        for w in self.games_list.winfo_children():
+            w.destroy()
+        games = result if isinstance(result, list) else []
+        if not games:
+            self.games_status.configure(text="")
+            ctk.CTkLabel(self.games_list, text="NO GAMES FOUND", font=MONO_S,
+                         text_color=MUTED).pack(anchor="w", padx=6, pady=8)
+            return
+        self.games_status.configure(text=f"{len(games)} GAMES FOUND", text_color=ACCENT)
+        for g in games:
+            r = ctk.CTkFrame(self.games_list, fg_color="transparent")
+            r.pack(fill="x", pady=3, padx=4)
+            button(r, "USE", primary=True, width=64,
+                   command=lambda g=g: self.use_detected_game(g)).pack(side="right")
+            ctk.CTkLabel(r, text=str(g.get("name") or "").upper(), font=MONO_B,
+                         text_color=TEXT).pack(side="left")
+            ctk.CTkLabel(r, text=f"   {g.get('source', '')}   {g.get('process', '')}",
+                         font=MONO_S, text_color=MUTED).pack(side="left")
+
+    def use_detected_game(self, game):
+        """Fill the profile fields from a detected game; the user still saves it."""
+        exe = game.get("exe") or ""
+        for entry, value in (
+                (self.pf_name, game.get("name") or ""),
+                (self.pf_proc, game.get("process") or os.path.basename(exe)),
+                (self.pf_path, exe)):
+            entry.delete(0, "end")
+            entry.insert(0, value)
+        self.pf_status.configure(
+            text=f"LOADED {str(game.get('name') or '').upper()} - CHECK SETTINGS AND SAVE PROFILE")
+        log_event("profile filled from detected game")
 
     def apply_template(self, choice):
         proc = TEMPLATES.get(choice)
