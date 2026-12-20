@@ -1,8 +1,8 @@
-"""One-command SpaceFlex release.
+"""One-command Fettle release (the repo, exe and updater keep the SpaceFlex names).
 
 Bumps APP_VERSION in spaceflex.py, builds dist/SpaceFlex.exe with PyInstaller, then
 publishes it to the GitHub repo named in UPDATE_CONFIG["github_repo"] as a release.
-SpaceFlex's own updater reads that repo's newest release, so every run of this makes
+Fettle's own updater reads that repo's newest release, so every run of this makes
 the new build show up in the app's bottom bar.
 
 Usage:
@@ -27,6 +27,7 @@ EXE = os.path.join(ROOT, "dist", "SpaceFlex.exe")
 ICON = os.path.join(ROOT, "spaceflex.ico")
 SPEC = os.path.join(ROOT, "SpaceFlex.spec")
 VER_RE = re.compile(r'^APP_VERSION = "([0-9]+(?:\.[0-9]+)*)"$', re.M)
+NAME_RE = re.compile(r'^APP_NAME = "([^"]+)"$', re.M)
 REPO_RE = re.compile(r'"github_repo":\s*"([^"]*)"')
 NUMVER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
 
@@ -41,6 +42,12 @@ def get_version(src):
     if not m:
         sys.exit("Could not find APP_VERSION in spaceflex.py")
     return m.group(1)
+
+
+def get_name(src):
+    """The product name for release titles, read from APP_NAME in spaceflex.py."""
+    m = NAME_RE.search(src)
+    return m.group(1) if m else "Fettle"
 
 
 def get_repo(src):
@@ -186,6 +193,7 @@ def commit_bump(version):
 
 
 def publish(repo, version):
+    name = get_name(read_source())
     gh = find_gh()
     if gh is None:
         print("\nGitHub CLI not found. One-time setup:\n"
@@ -202,11 +210,11 @@ def publish(repo, version):
         rc = run([gh, "release", "upload", tag, EXE, "--repo", repo, "--clobber"]).returncode
     else:
         rc = run([gh, "release", "create", tag, EXE, "--repo", repo,
-                  "--title", f"SpaceFlex {version}",
-                  "--notes", f"SpaceFlex {version}"]).returncode
+                  "--title", f"{name} {version}",
+                  "--notes", f"{name} {version}"]).returncode
     if rc != 0:
         sys.exit("Publishing failed - check the output above")
-    print(f"\nPublished {tag} to {repo}. SpaceFlex offers this build on its next launch.")
+    print(f"\nPublished {tag} to {repo}. {name} offers this build on its next launch.")
 
 
 def main(argv):

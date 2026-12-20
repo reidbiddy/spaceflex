@@ -1,6 +1,6 @@
 ---
 name: parallel-worktree
-description: Retired. Use spaceflex-team instead; SpaceFlex now runs from one chat in the main checkout.
+description: Retired. Use spaceflex-team instead; Fettle now runs from one chat in the main checkout.
 metadata:
   category: collaboration
 ---
@@ -11,7 +11,7 @@ Kept only so an old name lookup lands somewhere safe. Do not follow cached copie
 old text. Delete this file once a fresh session resolves `spaceflex-team` and no cached
 `parallel-worktree` text appears.
 
-- SpaceFlex work runs from **one chat**, and that chat edits the **main checkout**. Do not
+- Fettle work runs from **one chat**, and that chat edits the **main checkout**. Do not
   stop and ask for Worktree mode.
 - A rare second chat still needs Worktree mode; Local mode is the first chat's checkout.
 - The live contract is `.agents/skills/spaceflex-team/SKILL.md`; the roster is

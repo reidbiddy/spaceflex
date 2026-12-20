@@ -1,4 +1,4 @@
-# Role: SpaceFlex performance
+# Role: Fettle performance
 
 ## Mandate
 

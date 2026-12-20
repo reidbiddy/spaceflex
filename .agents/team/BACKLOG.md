@@ -1,4 +1,4 @@
-# SpaceFlex team backlog
+# Fettle team backlog (repo: SpaceFlex)
 
 Findings from role passes. The role files hold the mandate; this file holds the work. The
 coordinator promotes an item to a task, assigns one owner, and removes it when shipped.

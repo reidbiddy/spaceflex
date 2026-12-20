@@ -1,11 +1,11 @@
 ---
 name: spaceflex-team
-description: Use when starting SpaceFlex work or dispatching subagents: points at the team roster, the one-chat checkout rule, and the final verification gate.
+description: Use when starting Fettle work or dispatching subagents: points at the team roster, the one-chat checkout rule, and the final verification gate.
 metadata:
   category: collaboration
 ---
 
-# SpaceFlex team contract
+# Fettle team contract (repo: SpaceFlex)
 
 `.agents/team/ROSTER.md` is the single source for the roster, the dispatch rules and the
 brief template. Read it before spawning or editing; this skill does not repeat it.

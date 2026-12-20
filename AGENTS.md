@@ -1,7 +1,24 @@
-# SpaceFlex — agent instructions
+# Fettle — agent instructions (repo and exe: SpaceFlex)
 
-Single-file CustomTkinter PC optimizer. All code lives in `spaceflex.py` (~4,200 lines);
-`release.py` builds and publishes it.
+Single-file CustomTkinter PC optimizer. All code lives in `spaceflex.py`; `release.py`
+builds and publishes it. The product name is **Fettle** ("PRECISION SYSTEM TUNING").
+
+## Brand and design system
+
+- Use `APP_NAME` for user-facing product copy instead of hardcoding Fettle. A full rename
+  also changes `APP_TAGLINE`, the mark in `make_icon.py`, tests and docs, so it is not a
+  one-line change. `release.py` derives release titles/notes from `APP_NAME`; only the
+  uploaded asset name stays `SpaceFlex.exe`.
+- **Legacy SpaceFlex names stay on purpose**: the repo, `SpaceFlex.spec`, `SpaceFlex.exe`,
+  `dist/SpaceFlex.exe`, `%APPDATA%\SpaceFlex`, `HKCU\Software\SpaceFlex`, the Run-key value,
+  the single-instance mutex and the power-plan marker. The updater replaces `SpaceFlex.exe` in place, and existing
+  settings, licences, trial anchors and applied power plans must survive. Never "finish" the
+  rebrand by renaming those paths; ask first if a change seems to need it.
+- Visual system (supersedes the old `spaceflex-builder` palette/radius note): Segoe UI for
+  the interface, Consolas only for dense numeric tables; near-black
+  `BG`/`PANEL`; 10px card radius, 6px controls; one ember accent (`ACCENT`) with steel `LINE2`
+  as the only secondary. Use `panel()`, `head()`, `button()`, `field()`, `Toggle`, `SegBar`,
+  `Graph`, `Meter` and the existing palette constants rather than new colours.
 
 ## One repo, one chat, a team of agents
 
@@ -10,7 +27,7 @@ copy: this chat edits the main checkout. The live contract is
 `.agents/skills/spaceflex-team/SKILL.md`.
 
 - Source of truth: `https://github.com/reidbiddy/spaceflex`, default branch `main`.
-- SpaceFlex work runs in **one Freebuff chat**. That chat coordinates the whole task and
+- Fettle work runs in **one Freebuff chat**. That chat coordinates the whole task and
   spawns specialist subagents inside itself; do not open a separate chat per task.
 - The checkout stays on `main`; do not make ad-hoc copies or cloned folders, and never use
   the Downloads junction as a chat folder.

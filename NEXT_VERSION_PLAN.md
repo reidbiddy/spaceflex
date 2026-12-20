@@ -1,4 +1,4 @@
-# SpaceFlex — next-version plan
+# Fettle (SpaceFlex repo) — next-version plan
 
 Three features, ranked by value-to-risk, mapped to the functions they touch. Written for a
 builder agent working in this checkout.
@@ -184,7 +184,7 @@ Second run: change the plan yourself after activating, relaunch → **no** offer
 
 **Smallest test.** Profile for `notepad.exe`, auto on, plan/gm/boost off → launch it, status shows
 one activation within ~10 s; close and relaunch → fires once again; leave it running and restart
-SpaceFlex → **no** fire for an already-running process; expired license → no fire.
+Fettle → **no** fire for an already-running process; expired license → no fire.
 
 **Effort M–L · Risk medium · Premium: inherits PROFILES.**
 

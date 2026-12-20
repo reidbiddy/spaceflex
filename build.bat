@@ -1,7 +1,7 @@
 @echo off
 rem One-click build: double-click this file. It rebuilds the exe and launches it.
 cd /d "%~dp0"
-echo Building SpaceFlex...
+echo Building Fettle...
 pyinstaller --noconfirm SpaceFlex.spec
 if errorlevel 1 (
   echo.
@@ -10,5 +10,5 @@ if errorlevel 1 (
   exit /b 1
 )
 echo.
-echo Build OK: dist\SpaceFlex.exe
+echo Build OK: Fettle -^> dist\SpaceFlex.exe
 start "" "dist\SpaceFlex.exe" %*

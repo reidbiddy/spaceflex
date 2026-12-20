@@ -1,9 +1,13 @@
-# Releasing SpaceFlex
+# Releasing Fettle (SpaceFlex repo)
 
 `release.py` is the only release path and the only thing that writes `APP_VERSION`; the
 numbered steps below are the whole release, in the order it runs them. **There is no CI
 publisher and no installer build**: `.github/workflows/` does not exist, nothing builds on
 a tag, and the only artifact is the portable onefile `dist/SpaceFlex.exe`.
+
+The product is **Fettle**; the repo, exe and updater keep the legacy `SpaceFlex` names so
+existing installs, licences and settings continue to update in place. Release titles and
+notes are branded Fettle.
 
 ## Every release (one double-click)
 

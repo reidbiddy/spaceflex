@@ -1,4 +1,4 @@
-# SpaceFlex agent team
+# Fettle agent team (repo: SpaceFlex)
 
 One chat coordinates; specialists take slices of it. This file is the contract the
 coordinator reads before every dispatch.
@@ -7,7 +7,7 @@ coordinator reads before every dispatch.
 
 This chat spawns from a fixed agent set (`freebuff-projects-subagent`, `researcher-web`,
 `freebuff-auditor`); repository agent-definition files are a CLI and SDK feature it cannot
-spawn. A SpaceFlex role is therefore a brief in this folder plus the `spaceflex-team`
+spawn. A Fettle role is therefore a brief in this folder plus the `spaceflex-team`
 project skill, not a TypeScript agent file. One source of truth: the file the coordinator
 pastes into a spawn prompt is the same file a future session reads before dispatching.
 

@@ -25,6 +25,8 @@ class PageBuilderMapTest(unittest.TestCase):
 
 
 class SidebarLayoutTest(unittest.TestCase):
+    WITH_DEV = False
+
     def setUp(self):
         try:
             app = ctk.CTk()
@@ -46,6 +48,8 @@ class SidebarLayoutTest(unittest.TestCase):
         bar = ctk.CTkFrame(app, height=sf.STATUS_BAR_HEIGHT, corner_radius=0)
         bar.grid(row=1, column=0, columnspan=2, sticky="ew")
         builders = {name: (lambda page: None) for name in sf.PAGE_BUILDERS}
+        if self.WITH_DEV:
+            builders["DEV TOOLS"] = lambda page: None
         self.rail, self.link = sf.build_sidebar(app, builders)
         # one update() is enough here: this is static layout, not the async GUI smoke the
         # AGENTS mainloop rule covers (no workers or after-dependent pages are involved)
@@ -89,7 +93,7 @@ class SidebarLayoutTest(unittest.TestCase):
         self.assertLessEqual(link_top + self.link.winfo_height(),
                              rail_top + self.rail.winfo_height())
         # and it sits below the last nav row rather than on top of it
-        last = self.app.nav[list(sf.PAGE_BUILDERS)[-1]][0]
+        last = self.app.nav[list(self.app.nav)[-1]][0]
         self.assertGreaterEqual(self.link.winfo_rooty(),
                                 last.winfo_rooty() + last.winfo_height())
 
@@ -98,6 +102,11 @@ class SidebarLayoutTest(unittest.TestCase):
         self.link._canvas.event_generate("<Button-1>", x=3, y=3)
         self.app.update()
         self.assertEqual(self.calls, ["copy"])
+
+
+class DevToolsSidebarTest(SidebarLayoutTest):
+    """The dev build adds an eleventh row; the link must still clear it."""
+    WITH_DEV = True
 
 
 if __name__ == "__main__":

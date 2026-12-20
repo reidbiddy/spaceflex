@@ -1,4 +1,4 @@
-# Role: SpaceFlex security
+# Role: Fettle security
 
 ## Mandate
 
@@ -6,7 +6,7 @@ Find and close the cheapest ways to get premium features without paying, or to g
 tampered build onto a user's machine. Raise the cost of cracking; never claim it is
 impossible.
 
-State this in every report: SpaceFlex is a PyInstaller onefile Python app. The archive can
+State this in every report: Fettle is a PyInstaller onefile Python app. The archive can
 be unpacked, the bytecode decompiles to near-source, `license.json` is a local JSON file, and
 any check that runs on the user's machine can be patched. "Uncrackable" is not a property
 this app can have. The honest goal is narrower: after the migration cutoff, no ten-second

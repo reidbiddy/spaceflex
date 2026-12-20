@@ -43,9 +43,9 @@ def patch_source(text, product_id=TEST_PRODUCT_ID, dev_tools=False):
     if dev_tools:
         text = text.replace(off, '"dev_tools": True,', 1)
     isolated = (
-        ('APP_KEY = r"Software\\SpaceFlex"',
+        ('APP_KEY = LEGACY_APP_KEY',
          'APP_KEY = r"Software\\SpaceFlexGateTest"'),
-        ('def claim_single_instance(name="Local\\\\SpaceFlex_instance"):',
+        ('def claim_single_instance(name=LEGACY_MUTEX):',
          'def claim_single_instance(name="Local\\\\SpaceFlexGateTest_instance"):'),
     )
     for old, new in isolated:

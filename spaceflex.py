@@ -1,5 +1,7 @@
 """
-SpaceFlex - PC optimizer with Game Mode (Windows)
+Fettle - premium PC optimizer with Game Mode (Windows)
+(the repo, exe, config folder and updater keep their original SpaceFlex names so
+existing installs, licences and settings carry over)
 Requires: pip install psutil customtkinter pillow
 Build:    pyinstaller --onefile --windowed --collect-all customtkinter --collect-all psutil
           --icon spaceflex.ico --add-data "spaceflex.ico;." --name SpaceFlex spaceflex.py
@@ -43,13 +45,40 @@ try:
 except ImportError:
     winreg = None
 
-APP_NAME = "SpaceFlex"
+APP_NAME = "Fettle"
+APP_TAGLINE = "PRECISION SYSTEM TUNING"
+LEGACY_NAME = "SpaceFlex"        # repo/exe/config/registry identity; see AGENTS.md
 APP_VERSION = "2.9.6"
 
-BG, PANEL, BORDER = "#0a0c0f", "#11141a", "#242a33"
-TEXT, MUTED, ACCENT, ALERT = "#d9dde3", "#69727f", "#ff7a1a", "#ff3b3b"
-EMPTY, LINE2 = "#1b2028", "#8fa1b8"
-MONO, MONO_S, MONO_B = ("Consolas", 12), ("Consolas", 10), ("Consolas", 12, "bold")
+# Compatibility identity: these strings are install data, not branding. Settings, licences,
+# trial anchors, the undo journal, the mutex, power-plan detection and support paths all
+# depend on them. tools/licence_gate_test.py rewrites APP_KEY and the mutex in its temp copy.
+# Keep every value byte-for-byte when working on the Fettle name.
+LEGACY_PLAN_NAME = f"{LEGACY_NAME} High Performance"
+LEGACY_APP_KEY = rf"Software\{LEGACY_NAME}"
+LEGACY_MUTEX = rf"Local\{LEGACY_NAME}_instance"
+LEGACY_LOG_NAME = "spaceflex.log"
+
+# --- design system ---------------------------------------------------------
+# near-black ground, one ember accent, a cool steel secondary for contrast.
+BG, PANEL, BORDER = "#07080a", "#0e1116", "#20242c"
+TEXT, MUTED, ACCENT, ALERT = "#eef0f3", "#7f8896", "#ff6a2b", "#ff4155"
+EMPTY, LINE2 = "#171b22", "#6e9bff"
+TRACK = "#1d232c"
+ACCENT_HI, INK = "#ff8f57", "#0a0b0d"
+EMBER_DIM, FIELD = "#3a2017", "#0a0c10"
+ACTIVE, GHOST, BAR_BG = "#151a21", "#161b23", "#050607"
+CPU_FILL, MEM_FILL = "#26130b", "#0f1726"
+RADIUS, RADIUS_S = 10, 6
+
+# the UI is set in Segoe UI; numeric tables keep a monospaced face. MONO* are the
+# historical names the rest of the file uses, now pointing at the UI face.
+MONO, MONO_S, MONO_B = ("Segoe UI", 12), ("Segoe UI", 10), ("Segoe UI", 12, "bold")
+DATA, DATA_S = ("Consolas", 11), ("Consolas", 9)
+DISPLAY = ("Segoe UI", 26, "bold")
+WORDMARK = ("Segoe UI", 20, "bold")
+GHOST_FONT = ("Segoe UI", 48, "bold")
+EYEBROW = ("Segoe UI", 8, "bold")
 NOWIN = 0x08000000
 TICK_MS = 2000                        # OVERVIEW refresh; the CPU sample spans one whole tick
 
@@ -166,9 +195,16 @@ def set_startup(hn, name, on):
         winreg.SetValueEx(k, name, 0, winreg.REG_BINARY, (b"\x02" if on else b"\x03") + b"\x00" * 11)
 
 
+def startup_display_name(name):
+    """The app's own Run value keeps the legacy name; show it as the product name."""
+    return APP_NAME if name == LEGACY_NAME else name
+
+
 HIGH_PERF = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
 BALANCED = "381b4222-f694-41f0-9685-ff5bb260df2e"
-PLAN_NAME = "SpaceFlex High Performance"   # ASCII marker for our copy of the plan
+# legacy id: power plans created by earlier builds carry this marker, so renaming it
+# would strand every machine that already has the plan applied
+PLAN_NAME = LEGACY_PLAN_NAME
 
 # ------------------------------------------------------------ background apps
 # The BACKGROUND page can only close processes listed here. Anything that is not
@@ -501,8 +537,10 @@ def game_mode_state():
 
 
 # ---- profiles + benchmark helpers
-CONFIG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SpaceFlex")
-APP_KEY = r"Software\SpaceFlex"     # HKCU key for our own state: trial anchors, plan copy
+# legacy paths on purpose: settings, licences, trial anchors and the undo journal all
+# live here, and the updater replaces SpaceFlex.exe in place
+CONFIG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), LEGACY_NAME)
+APP_KEY = LEGACY_APP_KEY            # HKCU key for our own state: trial anchors, plan copy
 PROFILE_FILE = os.path.join(CONFIG_DIR, "profiles.json")
 TEMPLATES = {"Fortnite": "FortniteClient-Win64-Shipping.exe", "Roblox": "RobloxPlayerBeta.exe",
              "Valorant": "VALORANT-Win64-Shipping.exe", "Counter-Strike 2": "cs2.exe",
@@ -521,7 +559,7 @@ INSTANCE_MUTEX = None
 ERROR_ALREADY_EXISTS = 183
 
 
-def claim_single_instance(name="Local\\SpaceFlex_instance"):
+def claim_single_instance(name=LEGACY_MUTEX):   # legacy mutex name
     """True when this process owns the app's mutex, False when another copy already does."""
     global INSTANCE_MUTEX
     try:
@@ -922,7 +960,7 @@ def gpu_name():
 # window. Everything here stays on this machine: one rolling log file and a clipboard copy
 # the user chooses to paste. Nothing is uploaded, and text is redacted before it is written
 # or copied - no license key or email is logged in the first place, this is the second line.
-LOG_FILE = os.path.join(CONFIG_DIR, "spaceflex.log")
+LOG_FILE = os.path.join(CONFIG_DIR, LEGACY_LOG_NAME)   # legacy filename; support paths use it
 LOG_MAX_BYTES = 128 * 1024
 LOG_TAIL = 40                       # lines included in a copied report
 _log_lock = threading.Lock()
@@ -1936,13 +1974,16 @@ def write_autostart(on):
     else:
         pyw = sys.executable.replace("python.exe", "pythonw.exe")
         cmd = f'"{pyw}" "{os.path.abspath(__file__)}" --minimized'
+    # legacy value name: entries written by earlier builds are called SpaceFlex, and
+    # renaming the value here would leave that entry behind and add a duplicate
+    value = LEGACY_NAME
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
             if on:
-                winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, cmd)
+                winreg.SetValueEx(k, value, 0, winreg.REG_SZ, cmd)
             else:
                 try:
-                    winreg.DeleteValue(k, APP_NAME)
+                    winreg.DeleteValue(k, value)
                 except OSError:
                     pass
         return True
@@ -2015,10 +2056,26 @@ class ColorEffect:
 
 
 # ------------------------------------------------------------ custom widgets
+def draw_brand_mark(canvas, size, bg):
+    """The Fettle mark: a bold ember F drawn with rounded stroke ends."""
+    canvas.delete("all")
+    canvas.configure(bg=bg)
+    width = max(2, round(size * 0.145))
+    x0, x1 = size * 0.30, size * 0.73
+    y0, y1 = size * 0.20, size * 0.80
+    ym = y0 + (y1 - y0) * 0.45
+    kw = dict(fill=ACCENT, width=width, capstyle=tk.ROUND, joinstyle=tk.ROUND)
+    canvas.create_line(x0, y0, x0, y1, **kw)
+    canvas.create_line(x0, y0, x1, y0, **kw)
+    canvas.create_line(x0, ym, x0 + (x1 - x0) * 0.64, ym, **kw)
+
+
 class SegBar(tk.Canvas):
-    """Segmented gauge."""
-    def __init__(self, master, segs=26, **kw):
-        super().__init__(master, height=14, bg=PANEL, highlightthickness=0, **kw)
+    """Slim segmented gauge."""
+    def __init__(self, master, segs=28, **kw):
+        kw.setdefault("height", 8)
+        kw.setdefault("width", 1)
+        super().__init__(master, bg=PANEL, highlightthickness=0, **kw)
         self.segs, self.pct = segs, 0
         self.bind("<Configure>", lambda e: self.draw())
 
@@ -2028,51 +2085,108 @@ class SegBar(tk.Canvas):
 
     def draw(self):
         self.delete("all")
-        w, h, gap = self.winfo_width(), self.winfo_height(), 2
-        sw = (w - gap * (self.segs - 1)) / self.segs
+        w, h, gap = self.winfo_width(), self.winfo_height(), 3
+        if w < 8 or h < 2:
+            return
+        sw = max(1.5, (w - gap * (self.segs - 1)) / self.segs)
         lit = round(self.segs * self.pct / 100)
         col = ALERT if self.pct >= 85 else ACCENT
         for i in range(self.segs):
             x = i * (sw + gap)
-            self.create_rectangle(x, 0, x + sw, h, fill=col if i < lit else EMPTY, outline="")
+            if x + sw > w:
+                break
+            self.create_line(x, h / 2, x + sw, h / 2, width=max(2, h - 2),
+                             capstyle=tk.ROUND, fill=col if i < lit else TRACK)
 
 
 class Graph(tk.Canvas):
-    """Rolling CPU / memory history."""
+    """Rolling CPU / memory history, with a faint area fill under each line."""
     def __init__(self, master, **kw):
-        super().__init__(master, height=140, bg=PANEL, highlightthickness=0, **kw)
-        self.series = {"CPU": (ACCENT, deque([0] * 60, maxlen=60)),
-                       "MEM": (LINE2, deque([0] * 60, maxlen=60))}
+        kw.setdefault("height", 150)
+        kw.setdefault("width", 1)
+        super().__init__(master, bg=PANEL, highlightthickness=0, **kw)
+        self.series = {"CPU": (ACCENT, CPU_FILL, deque(maxlen=60)),
+                       "MEM": (LINE2, MEM_FILL, deque(maxlen=60))}
+        self.bind("<Configure>", lambda e: self.draw())
 
     def push(self, cpu, mem):
-        self.series["CPU"][1].append(cpu)
-        self.series["MEM"][1].append(mem)
+        self.series["CPU"][2].append(cpu)
+        self.series["MEM"][2].append(mem)
         self.draw()
 
     def draw(self):
         self.delete("all")
         w, h = self.winfo_width(), self.winfo_height()
-        for q in (25, 50, 75):
-            self.create_line(0, h - h * q / 100, w, h - h * q / 100, fill=EMPTY)
-        for col, d in self.series.values():
+        if w < 8 or h < 8:
+            return
+        left, right = 6, w - 6
+        pad = min(8, h / 4)                    # keeps the live-dot ring inside the canvas
+        traces = []
+        for _key, (col, fill, d) in self.series.items():
+            n = len(d)
+            if not n:
+                continue                       # no samples yet: draw no line at all
+            step = (right - left) / max(d.maxlen - 1, 1)
+            start = d.maxlen - n              # newest sample sits at the right edge
             pts = []
             for i, v in enumerate(d):
-                pts += [i * w / (len(d) - 1), h - 3 - (h - 6) * v / 100]
-            self.create_line(*pts, fill=col, width=2)
+                v = max(0, min(100, v))
+                pts += [left + (start + i) * step, h - pad - (h - 2 * pad) * v / 100]
+            traces.append((col, pts))
+            if n > 1:
+                self.create_polygon(pts + [right, h, pts[0], h], fill=fill, outline="")
+        # both fills land first, then every line: an opaque memory area must never
+        # hide the CPU trace when memory is the higher series
+        for q in (25, 50, 75):
+            y = h - h * q / 100
+            self.create_line(left, y, right, y, fill=EMPTY)
+        for col, pts in traces:
+            if len(pts) >= 4:                 # a single sample is a dot, not a line
+                self.create_line(*pts, fill=col, width=2, smooth=False)
+            # a live dot marks the newest sample at the right edge
+            x, y = pts[-2], pts[-1]
+            self.create_oval(x - 5, y - 5, x + 5, y + 5, outline=col, width=1)
+            self.create_oval(x - 2, y - 2, x + 2, y + 2, fill=col, outline="")
+        if len(self.series["CPU"][2]) < 10:
+            self.create_text((left + right) / 2, h / 2, text="COLLECTING TELEMETRY...",
+                             fill=MUTED, font=("Segoe UI", 8, "bold"))
+
+
+class Meter(tk.Canvas):
+    """A 3px progress line for dense list rows."""
+    def __init__(self, master, **kw):
+        kw.setdefault("height", 3)
+        kw.setdefault("width", 1)
+        super().__init__(master, bg=PANEL, highlightthickness=0, **kw)
+        self.pct = 0
+        self.bind("<Configure>", lambda e: self.draw())
+
+    def set(self, pct):
+        self.pct = pct
+        self.draw()
+
+    def draw(self):
+        self.delete("all")
+        w, h = self.winfo_width(), self.winfo_height()
+        if w < 2:
+            return
+        self.create_rectangle(0, 0, w, h, fill=TRACK, outline="")
+        self.create_rectangle(0, 0, max(0, w * min(self.pct, 100) / 100), h,
+                              fill=ACCENT, outline="")
 
 
 class Toggle(ctk.CTkButton):
     """Square ON / OFF toggle."""
     def __init__(self, master, on=True, command=None, **kw):
         self.is_on, self.on_flip = on, command
-        super().__init__(master, text="", width=56, height=24, corner_radius=0, border_width=1,
-                         font=MONO_S, command=self._flip, **kw)
+        super().__init__(master, text="", width=48, height=24, corner_radius=12, border_width=1,
+                         font=("Segoe UI", 9, "bold"), command=self._flip, **kw)
         self._paint()
 
     def _paint(self):
         on = self.is_on
         self.configure(text="ON" if on else "OFF", fg_color=ACCENT if on else PANEL,
-                       hover_color="#ff9040" if on else EMPTY, text_color="#000000" if on else MUTED,
+                       hover_color=ACCENT_HI if on else EMPTY, text_color=INK if on else MUTED,
                        border_color=ACCENT if on else BORDER)
 
     def _flip(self):
@@ -2091,24 +2205,30 @@ class Toggle(ctk.CTkButton):
 
 
 def button(parent, text, primary=False, **kw):
+    kw.setdefault("height", 36)
     if primary:
-        return ctk.CTkButton(parent, text=text, corner_radius=0, height=34, font=MONO_B,
-                             fg_color=ACCENT, hover_color="#ff9040", text_color="#000000", **kw)
-    return ctk.CTkButton(parent, text=text, corner_radius=0, height=34, font=MONO, border_width=1,
+        return ctk.CTkButton(parent, text=text, corner_radius=RADIUS_S,
+                             font=("Segoe UI", 10, "bold"), fg_color=ACCENT,
+                             hover_color=ACCENT_HI, text_color=INK, **kw)
+    return ctk.CTkButton(parent, text=text, corner_radius=RADIUS_S, font=("Segoe UI", 10),
+                         border_width=1,
                          border_color=BORDER, fg_color="transparent", hover_color=EMPTY,
                          text_color=TEXT, **kw)
 
 
 def checkbox(parent, text, **kw):
-    return ctk.CTkCheckBox(parent, text=text, corner_radius=0, border_width=1, font=MONO,
+    return ctk.CTkCheckBox(parent, text=text, corner_radius=3, border_width=1, font=MONO,
                            fg_color=ACCENT, hover_color=ACCENT, border_color=MUTED,
-                           checkmark_color="#000000", text_color=TEXT, **kw)
+                           checkmark_color=INK, text_color=TEXT, **kw)
 
 
 def field(parent, placeholder=""):
-    return ctk.CTkEntry(parent, corner_radius=0, border_width=1, border_color=BORDER, fg_color=EMPTY,
-                        text_color=TEXT, font=MONO, height=30, placeholder_text=placeholder,
-                        placeholder_text_color=MUTED)
+    entry = ctk.CTkEntry(parent, corner_radius=RADIUS_S, border_width=1, border_color=BORDER,
+                         fg_color=FIELD, text_color=TEXT, font=MONO, height=32,
+                         placeholder_text=placeholder, placeholder_text_color=MUTED)
+    entry.bind("<FocusIn>", lambda e: entry.configure(border_color=ACCENT), add="+")
+    entry.bind("<FocusOut>", lambda e: entry.configure(border_color=BORDER), add="+")
+    return entry
 
 
 # ------------------------------------------------------------ sidebar
@@ -2117,23 +2237,44 @@ def field(parent, placeholder=""):
 # layout facts the rail test builds at: the smallest supported window, the rail's fixed
 # width, and the bottom bar's share of the height
 MIN_WIDTH, MIN_HEIGHT = 1000, 620
-RAIL_WIDTH = 210
-STATUS_BAR_HEIGHT = 26
+RAIL_WIDTH = 224
+STATUS_BAR_HEIGHT = 30
 
-PAGE_BUILDERS = {
-    "OVERVIEW": "pg_overview",
-    "GAME MODE": "pg_game",
-    "PROFILES": "pg_profiles",
-    "DISPLAY": "pg_display",
-    "NETWORK": "pg_network",
-    "DISK": "pg_disk",
-    "CLEANER": "pg_clean",
-    "BACKGROUND": "pg_background",
-    "STARTUP": "pg_start",
-    "LICENSE": "pg_license",
+# One table owns each page's builder, rail section, number and page-header copy. The rail,
+# the ghost numbers, the nav locks and the tests all read from it, so they cannot drift.
+PAGE_META = {
+    "OVERVIEW": {"build": "pg_overview", "section": "MONITOR", "no": 1,
+                 "eyebrow": "LIVE TELEMETRY", "title": "OVERVIEW", "scroll": True},
+    "GAME MODE": {"build": "pg_game", "section": "TUNE", "no": 2,
+                  "eyebrow": "PERFORMANCE", "title": "GAME MODE", "scroll": True},
+    "PROFILES": {"build": "pg_profiles", "section": "TUNE", "no": 3,
+                 "eyebrow": "AUTOMATION", "title": "PROFILES", "scroll": True},
+    "DISPLAY": {"build": "pg_display", "section": "TUNE", "no": 4,
+                "eyebrow": "COLOR", "title": "DISPLAY", "scroll": True},
+    "NETWORK": {"build": "pg_network", "section": "MAINTAIN", "no": 5,
+                "eyebrow": "CONNECTIVITY", "title": "NETWORK", "scroll": True},
+    "DISK": {"build": "pg_disk", "section": "MAINTAIN", "no": 6,
+             "eyebrow": "STORAGE", "title": "DISK ANALYZER", "scroll": True},
+    "CLEANER": {"build": "pg_clean", "section": "MAINTAIN", "no": 7,
+                "eyebrow": "MAINTENANCE", "title": "CLEANER"},
+    "BACKGROUND": {"build": "pg_background", "section": "MAINTAIN", "no": 8,
+                   "eyebrow": "PROCESSES", "title": "BACKGROUND"},
+    "STARTUP": {"build": "pg_start", "section": "MAINTAIN", "no": 9,
+                "eyebrow": "BOOT", "title": "STARTUP"},
+    "LICENSE": {"build": "pg_license", "section": "SYSTEM", "no": 10,
+                "eyebrow": "ACCOUNT", "title": "LICENSE", "scroll": True},
+    # dev-only row, added by App after the shipped pages; listed here so its number,
+    # section and header stay in the same table as everything else
+    "DEV TOOLS": {"build": "pg_dev", "section": "SYSTEM", "no": 11,
+                  "eyebrow": "INTERNAL", "title": "DEV TOOLS", "scroll": True},
 }
-SCROLLED_PAGES = frozenset({"GAME MODE", "PROFILES", "DISPLAY", "NETWORK", "DISK",
-                            "LICENSE", "DEV TOOLS"})
+PAGE_BUILDERS = {name: meta["build"] for name, meta in PAGE_META.items()
+                 if name != "DEV TOOLS"}
+SCROLLED_PAGES = frozenset(name for name, meta in PAGE_META.items() if meta.get("scroll"))
+
+
+def nav_section(name):
+    return PAGE_META.get(name, {}).get("section", "MORE")
 
 
 def build_sidebar(app, builders):
@@ -2146,18 +2287,27 @@ def build_sidebar(app, builders):
                         border_width=1, border_color=BORDER)
     side.grid(row=0, column=0, sticky="ns")
     side.pack_propagate(False)
-    ctk.CTkLabel(side, text=APP_NAME.upper(), font=("Consolas", 22, "bold"),
-                 text_color=TEXT).pack(anchor="w", padx=20, pady=(26, 0))
+
+    brand = ctk.CTkFrame(side, fg_color="transparent")
+    brand.pack(anchor="w", padx=18, pady=(22, 0))
+    mark = tk.Canvas(brand, width=26, height=26, bg=PANEL, highlightthickness=0)
+    draw_brand_mark(mark, 26, PANEL)
+    mark.pack(side="left")
+    ctk.CTkLabel(brand, text=APP_NAME, font=WORDMARK, text_color=TEXT).pack(
+        side="left", padx=(9, 0))
     tag = ctk.CTkFrame(side, fg_color="transparent")
-    tag.pack(anchor="w", padx=20, pady=(0, 28))
-    app.pulse_dot = tk.Canvas(tag, width=8, height=8, bg=PANEL, highlightthickness=0)
+    tag.pack(anchor="w", padx=19, pady=(2, 12))
+    app.pulse_dot = tk.Canvas(tag, width=6, height=6, bg=PANEL, highlightthickness=0)
     app.pulse_dot.pack(side="left", pady=1)
-    app.pulse_id = app.pulse_dot.create_oval(1, 1, 7, 7, fill=ACCENT, outline="")
+    app.pulse_id = app.pulse_dot.create_oval(1, 1, 5, 5, fill=ACCENT, outline="")
     app.pulse_on = True
-    ctk.CTkLabel(tag, text=" SYSTEM CONTROL", font=MONO_S, text_color=ACCENT).pack(side="left")
+    ctk.CTkLabel(tag, text=" " + APP_TAGLINE, font=EYEBROW, text_color=MUTED,
+                 height=12).pack(side="left")
 
     app.pages, app.nav = {}, {}
-    for i, (name, build) in enumerate(builders.items(), 1):
+    section, first = None, True
+    for name, build in builders.items():
+        no = PAGE_META[name]["no"]
         if name in SCROLLED_PAGES:
             page = ctk.CTkScrollableFrame(app, fg_color="transparent", corner_radius=0,
                                           scrollbar_fg_color=BG, scrollbar_button_color=BORDER,
@@ -2166,12 +2316,19 @@ def build_sidebar(app, builders):
             page = ctk.CTkFrame(app, fg_color="transparent", corner_radius=0)
         app.pages[name] = page
         build(page)
-        row = ctk.CTkFrame(side, fg_color="transparent", corner_radius=0, height=40)
+        group = nav_section(name)
+        if group != section:
+            section = group
+            ctk.CTkLabel(side, text=group, font=EYEBROW, text_color=MUTED, height=14).pack(
+                anchor="w", padx=22, pady=((2 if first else 8), 3))
+            first = False
+        row = ctk.CTkFrame(side, fg_color="transparent", corner_radius=0, height=32)
         row.pack(fill="x")
-        strip = ctk.CTkFrame(row, width=3, height=40, corner_radius=0, fg_color=PANEL)
+        strip = ctk.CTkFrame(row, width=2, height=32, corner_radius=0, fg_color=PANEL)
         strip.pack(side="left", fill="y")
-        b = ctk.CTkButton(row, text=f"{i:02d}   {name}", anchor="w", height=40, corner_radius=0,
-                          font=MONO, fg_color="transparent", hover_color=EMPTY, text_color=MUTED,
+        b = ctk.CTkButton(row, text=f"{no:02d}   {name}", anchor="w", height=32, corner_radius=0,
+                          font=("Segoe UI", 10), fg_color="transparent", hover_color=EMPTY,
+                          text_color=MUTED,
                           command=lambda n=name: app.show(n))
         b.pack(side="left", fill="x", expand=True)
         app.nav[name] = (b, strip)
@@ -2179,10 +2336,18 @@ def build_sidebar(app, builders):
     # pinned to the sidebar, not the bottom bar: the bar's right side is shared with
     # the update and undo labels, and a diagnostics link packed there is squeezed to
     # nothing whenever an update is offered - exactly when support is most needed
+    access = app.access_label() if callable(getattr(app, "access_label", None)) else "DEV BUILD"
+    app.access_lbl = ctk.CTkLabel(side, text=f"V{APP_VERSION}   ·   {access}",
+                                  font=DATA_S, text_color=MUTED, height=12)
+    app.access_lbl.pack(side="bottom", anchor="w", padx=20, pady=(0, 10))
     diag_lbl = ctk.CTkLabel(side, text="COPY DIAGNOSTICS", font=MONO_S, text_color=MUTED,
-                            cursor="hand2")
-    diag_lbl.pack(side="bottom", anchor="w", padx=20, pady=(0, 18))
+                            cursor="hand2", height=14)
+    diag_lbl.pack(side="bottom", anchor="w", padx=20, pady=(0, 6))
     diag_lbl.bind("<Button-1>", lambda e: app.copy_diagnostics())
+    diag_lbl.bind("<Enter>", lambda e: diag_lbl.configure(text_color=TEXT))
+    diag_lbl.bind("<Leave>", lambda e: diag_lbl.configure(text_color=MUTED))
+    ctk.CTkFrame(side, height=1, fg_color=BORDER).pack(side="bottom", fill="x", padx=20,
+                                                      pady=(0, 8))
     return side, diag_lbl
 
 
@@ -2191,7 +2356,12 @@ class App(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title(f"{APP_NAME} {APP_VERSION}")
-        self.geometry("1060x700")
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w = min(1180, max(MIN_WIDTH, sw - 120))
+        h = min(760, max(MIN_HEIGHT, sh - 140))
+        x = max(0, (sw - w) // 2)
+        y = max(0, (sh - h) // 2 - 24)
+        self.geometry(f"{w}x{h}+{x}+{y}")
         self.minsize(MIN_WIDTH, MIN_HEIGHT)
         self.configure(fg_color=BG)
         self.grid_columnconfigure(1, weight=1)
@@ -2248,17 +2418,23 @@ class App(ctk.CTk):
         _, self.diag_lbl = build_sidebar(self, builders)
 
         self.refresh_nav_locks()
-        bar = ctk.CTkFrame(self, height=STATUS_BAR_HEIGHT, corner_radius=0, fg_color="#07090b")
+        bar = ctk.CTkFrame(self, height=STATUS_BAR_HEIGHT, corner_radius=0, fg_color=BAR_BG)
         bar.grid(row=1, column=0, columnspan=2, sticky="ew")
-        self.status = ctk.CTkLabel(bar, text="", font=MONO_S, text_color=MUTED)
-        self.status.pack(side="left", padx=14)
-        self.upd_lbl = ctk.CTkLabel(bar, text="", font=MONO_S, text_color=ACCENT, cursor="hand2")
+        bar.grid_propagate(False)
+        ctk.CTkFrame(bar, height=1, corner_radius=0, fg_color=BORDER).pack(side="top", fill="x")
+        inner = ctk.CTkFrame(bar, fg_color="transparent", corner_radius=0)
+        inner.pack(fill="both", expand=True)
+        ctk.CTkLabel(inner, text=APP_NAME, font=("Segoe UI", 9, "bold"),
+                     text_color=ACCENT).pack(side="left", padx=(14, 10))
+        self.status = ctk.CTkLabel(inner, text="", font=DATA_S, text_color=MUTED)
+        self.status.pack(side="left")
+        self.upd_lbl = ctk.CTkLabel(inner, text="", font=DATA_S, text_color=ACCENT, cursor="hand2")
         self.upd_lbl.pack(side="right", padx=(0, 10))
         self.upd_lbl.bind("<Button-1>", lambda e: self.install_update())
-        self.undo_lbl = ctk.CTkLabel(bar, text="", font=MONO_S, text_color=ACCENT, cursor="hand2")
+        self.undo_lbl = ctk.CTkLabel(inner, text="", font=DATA_S, text_color=ACCENT, cursor="hand2")
         self.undo_lbl.pack(side="right", padx=(0, 10))
         self.undo_lbl.bind("<Button-1>", lambda e: self.undo_last_session())
-        self.clock = ctk.CTkLabel(bar, text="", font=MONO_S, text_color=ACCENT)
+        self.clock = ctk.CTkLabel(inner, text="", font=DATA_S, text_color=TEXT)
         self.clock.pack(side="right", padx=14)
 
         self.show("OVERVIEW")
@@ -2284,19 +2460,29 @@ class App(ctk.CTk):
     def boot_sequence(self):
         ov = ctk.CTkFrame(self, fg_color=BG, corner_radius=0)
         ov.place(x=0, y=0, relwidth=1, relheight=1)
-        lbl = ctk.CTkLabel(ov, text="", font=MONO, text_color=ACCENT, justify="left")
-        lbl.place(relx=0.5, rely=0.5, anchor="center")
-        lines = ["INITIALIZING " + APP_NAME.upper() + " CORE...", "LOADING TELEMETRY DRIVERS...",
-                 "CALIBRATING DISPLAY MATRIX...", "LINKING GAME MODE SERVICES...",
-                 APP_NAME.upper() + " " + APP_VERSION + " READY"]
+        box = ctk.CTkFrame(ov, fg_color="transparent")
+        box.place(relx=0.5, rely=0.47, anchor="center")
+        mark = tk.Canvas(box, width=64, height=64, bg=BG, highlightthickness=0)
+        draw_brand_mark(mark, 64, BG)
+        mark.pack()
+        ctk.CTkLabel(box, text=APP_NAME, font=("Segoe UI", 38, "bold"),
+                     text_color=TEXT).pack(pady=(10, 0))
+        ctk.CTkLabel(box, text=APP_TAGLINE, font=EYEBROW, text_color=MUTED).pack(pady=(3, 18))
+        bar = tk.Canvas(box, width=240, height=2, bg=EMPTY, highlightthickness=0)
+        bar.pack()
+        fill = bar.create_rectangle(0, 0, 0, 2, fill=ACCENT, outline="")
+        note = ctk.CTkLabel(box, text="", font=DATA_S, text_color=MUTED)
+        note.pack(pady=(10, 0))
 
-        def step(i=0, acc=""):
-            if i < len(lines):
-                acc = acc + ("\n" if acc else "") + "> " + lines[i]
-                lbl.configure(text=acc)
-                self.after(200, lambda: step(i + 1, acc))
+        def step(i=0):
+            if self._closing:
+                return
+            bar.coords(fill, 0, 0, 240 * min(i / 24, 1), 2)
+            if i < 24:
+                self.after(26, lambda: step(i + 1))
             else:
-                self.after(350, ov.destroy)
+                note.configure(text=f"VERSION {APP_VERSION}   ·   READY")
+                self.after(260, ov.destroy)
         step()
 
     def safe_after(self, func):
@@ -2355,7 +2541,8 @@ class App(ctk.CTk):
             p.grid_forget()
             b, strip = self.nav[n]
             on = n == name
-            b.configure(text_color=TEXT if on else MUTED, fg_color=EMPTY if on else "transparent")
+            b.configure(text_color=TEXT if on else MUTED, fg_color=ACTIVE if on else "transparent",
+                        font=("Segoe UI", 10, "bold") if on else ("Segoe UI", 10))
             strip.configure(fg_color=ACCENT if on else PANEL)
         self.pages[name].grid(row=0, column=1, sticky="nsew")
         if name == "BACKGROUND" and hasattr(self, "bg_list"):
@@ -2365,37 +2552,62 @@ class App(ctk.CTk):
         if name == "PROFILES" and hasattr(self, "pf_list"):
             self.after(10, self.refresh_gpu_badges)
 
-    def head(self, fr, title, sub):
-        ctk.CTkLabel(fr, text=title, font=("Consolas", 22, "bold"), text_color=TEXT).pack(
-            anchor="w", padx=26, pady=(24, 0))
-        ctk.CTkLabel(fr, text=sub, font=MONO_S, text_color=MUTED).pack(anchor="w", padx=26, pady=(2, 14))
+    def head(self, fr, page, sub):
+        meta = PAGE_META[page]
+        idx, eyebrow, title = f"{meta['no']:02d}", meta["eyebrow"], meta["title"]
+        wrap = ctk.CTkFrame(fr, fg_color="transparent")
+        wrap.pack(fill="x", padx=26, pady=(20, 0))
+        ghost = ctk.CTkLabel(wrap, text=idx, font=GHOST_FONT, text_color=GHOST)
+        ghost.pack(side="right", anchor="n", padx=(12, 2))
+        left = ctk.CTkFrame(wrap, fg_color="transparent")
+        left.pack(side="left", fill="x", expand=True)
+        kick = ctk.CTkFrame(left, fg_color="transparent")
+        kick.pack(anchor="w", pady=(2, 5))
+        ctk.CTkFrame(kick, width=16, height=2, fg_color=ACCENT, corner_radius=0).pack(
+            side="left", pady=(1, 0))
+        ctk.CTkLabel(kick, text="  " + eyebrow, font=EYEBROW, text_color=ACCENT,
+                     height=12).pack(side="left")
+        ctk.CTkLabel(left, text=title, font=DISPLAY, text_color=TEXT,
+                     height=38).pack(anchor="w")
+        ctk.CTkLabel(left, text=sub, font=MONO_S, text_color=MUTED,
+                     height=14).pack(anchor="w", pady=(2, 0))
+        rule = ctk.CTkFrame(fr, height=2, fg_color=BORDER, corner_radius=0)
+        rule.pack(fill="x", padx=26, pady=(14, 10))
+        ctk.CTkFrame(rule, width=54, height=2, fg_color=ACCENT, corner_radius=0).pack(side="left")
 
-    def panel(self, parent, title, pack=True):
-        f = ctk.CTkFrame(parent, corner_radius=0, fg_color=PANEL, border_width=1, border_color=BORDER)
+    def panel(self, parent, title, pack=True, accent=None):
+        f = ctk.CTkFrame(parent, corner_radius=RADIUS, fg_color=PANEL, border_width=1,
+                         border_color=BORDER)
+        if accent:
+            ctk.CTkFrame(f, height=2, fg_color=accent, corner_radius=0).pack(
+                fill="x", padx=1, pady=(1, 0))
         head = ctk.CTkFrame(f, fg_color="transparent")
-        head.pack(fill="x", padx=14, pady=(10, 0))
-        ctk.CTkLabel(head, text="▸", font=MONO_S, text_color=ACCENT).pack(side="left")
-        ctk.CTkLabel(head, text=" " + title.upper(), font=MONO_S, text_color=MUTED).pack(side="left")
-        ctk.CTkFrame(f, height=1, corner_radius=0, fg_color=BORDER).pack(fill="x", padx=14, pady=(6, 6))
+        head.pack(fill="x", padx=16, pady=(12, 0))
+        ctk.CTkFrame(head, width=6, height=6, fg_color=ACCENT, corner_radius=0).pack(
+            side="left", pady=(3, 0))
+        ctk.CTkLabel(head, text="  " + title.upper(), font=("Segoe UI", 9, "bold"),
+                     text_color=TEXT, height=14).pack(side="left")
+        ctk.CTkFrame(f, height=1, corner_radius=0, fg_color=BORDER).pack(
+            fill="x", padx=16, pady=(9, 8))
         if pack:
-            f.pack(fill="x", padx=26, pady=5)
+            f.pack(fill="x", padx=26, pady=6)
         return f
 
     # ---- overview
     def pg_overview(self, fr):
         self.head(fr, "OVERVIEW", "LIVE SYSTEM TELEMETRY")
         row = ctk.CTkFrame(fr, fg_color="transparent")
-        row.pack(fill="x", padx=21)
+        row.pack(fill="x", padx=21, pady=(2, 0))
         self.gauge = {}
-        for n in ("CPU", "MEMORY", "DISK"):
-            p = self.panel(row, n, pack=False)
+        for n, tint in (("CPU", ACCENT), ("MEMORY", LINE2), ("DISK", MUTED)):
+            p = self.panel(row, n, pack=False, accent=tint)
             p.pack(side="left", expand=True, fill="x", padx=5)
-            v = ctk.CTkLabel(p, text="0%", font=("Consolas", 30, "bold"), text_color=TEXT)
-            v.pack(anchor="w", padx=14)
+            v = ctk.CTkLabel(p, text="0%", font=("Segoe UI", 34, "bold"), text_color=TEXT)
+            v.pack(anchor="w", padx=16, pady=(2, 0))
             bar = SegBar(p)
-            bar.pack(fill="x", padx=14, pady=(2, 6))
-            d = ctk.CTkLabel(p, text="", font=MONO_S, text_color=MUTED)
-            d.pack(anchor="w", padx=14, pady=(0, 12))
+            bar.pack(fill="x", padx=16, pady=(6, 4))
+            d = ctk.CTkLabel(p, text="", font=MONO_S, text_color=MUTED, height=14)
+            d.pack(anchor="w", padx=16, pady=(0, 11))
             self.gauge[n] = (v, bar, d)
 
         row2 = ctk.CTkFrame(fr, fg_color="transparent")
@@ -2403,19 +2615,23 @@ class App(ctk.CTk):
         p = self.panel(row2, "System info", pack=False)
         p.pack(side="left", expand=True, fill="both", padx=5)
         info = ctk.CTkFrame(p, fg_color="transparent")
-        info.pack(fill="x", padx=14, pady=(0, 12))
+        info.pack(fill="x", padx=16, pady=(0, 14))
         self.gpu_lbl = None
         for label, val in (("HOST", socket.gethostname()),
                            ("OS", f"{platform.system()} {platform.release()}"),
                            ("CPU", (platform.processor() or "UNKNOWN")[:34])):
             r = ctk.CTkFrame(info, fg_color="transparent")
-            r.pack(fill="x", pady=1)
-            ctk.CTkLabel(r, text=label, font=MONO_S, text_color=MUTED, width=56, anchor="w").pack(side="left")
-            ctk.CTkLabel(r, text=val, font=MONO, text_color=TEXT, anchor="w").pack(side="left")
+            r.pack(fill="x", pady=2)
+            ctk.CTkLabel(r, text=label, font=EYEBROW, text_color=MUTED, width=52,
+                         height=18, anchor="w").pack(side="left")
+            ctk.CTkLabel(r, text=val, font=MONO, text_color=TEXT, height=20,
+                         anchor="w").pack(side="left")
         r = ctk.CTkFrame(info, fg_color="transparent")
-        r.pack(fill="x", pady=1)
-        ctk.CTkLabel(r, text="GPU", font=MONO_S, text_color=MUTED, width=56, anchor="w").pack(side="left")
-        self.gpu_lbl = ctk.CTkLabel(r, text="DETECTING...", font=MONO, text_color=TEXT, anchor="w")
+        r.pack(fill="x", pady=2)
+        ctk.CTkLabel(r, text="GPU", font=EYEBROW, text_color=MUTED, width=52,
+                     height=18, anchor="w").pack(side="left")
+        self.gpu_lbl = ctk.CTkLabel(r, text="DETECTING...", font=MONO, text_color=TEXT,
+                                    height=20, anchor="w")
         self.gpu_lbl.pack(side="left")
         # start detection from the loop, not during construction: a probe that answers
         # before mainloop() is running has its after(0, ...) dropped, which left the label
@@ -2426,27 +2642,49 @@ class App(ctk.CTk):
         p = self.panel(row2, "RAM optimizer", pack=False)
         p.pack(side="left", expand=True, fill="both", padx=5)
         r = ctk.CTkFrame(p, fg_color="transparent")
-        r.pack(fill="x", padx=14, pady=(0, 6))
-        button(r, "OPTIMIZE RAM", primary=True, width=150, command=self.optimize_ram).pack(anchor="w")
+        r.pack(fill="x", padx=16, pady=(2, 6))
+        button(r, "OPTIMIZE RAM", primary=True, width=160,
+               command=self.optimize_ram).pack(anchor="w")
         self.ram_status = ctk.CTkLabel(p, text="TRIMS IDLE MEMORY BACK TO WINDOWS", font=MONO_S,
-                                       text_color=MUTED, wraplength=220, justify="left")
-        self.ram_status.pack(anchor="w", padx=14, pady=(2, 14))
+                                       text_color=MUTED, wraplength=240, justify="left")
+        self.ram_status.pack(anchor="w", padx=16, pady=(4, 8))
 
-        p = self.panel(fr, "History   [ amber = CPU   steel = memory ]")
+        row3 = ctk.CTkFrame(fr, fg_color="transparent")
+        row3.pack(fill="x", padx=21)
+        row3.grid_columnconfigure(0, weight=3)
+        row3.grid_columnconfigure(1, weight=2)
+        p = self.panel(row3, "System history", pack=False)
+        p.grid(row=0, column=0, sticky="nsew", padx=5)
+        legend = ctk.CTkFrame(p, fg_color="transparent")
+        legend.pack(fill="x", padx=16, pady=(0, 4))
+        for label, col in (("CPU", ACCENT), ("MEMORY", LINE2)):
+            dot = tk.Canvas(legend, width=6, height=6, bg=PANEL, highlightthickness=0)
+            dot.create_oval(0, 0, 5, 5, fill=col, outline="")
+            dot.pack(side="left", pady=(2, 0))
+            ctk.CTkLabel(legend, text="  " + label, font=EYEBROW, text_color=MUTED).pack(
+                side="left", padx=(0, 14))
         self.graph = Graph(p)
-        self.graph.pack(fill="x", padx=14, pady=(0, 14))
+        self.graph.pack(fill="x", padx=16, pady=(2, 14))
 
-        p = self.panel(fr, "Top memory consumers")
-        self.toprows = []
-        for _ in range(5):
+        p = self.panel(row3, "Top memory consumers", pack=False)
+        p.grid(row=0, column=1, sticky="nsew", padx=5)
+        self.toprows, self.topbars = [], []
+        for i in range(5):
             r = ctk.CTkFrame(p, fg_color="transparent")
-            r.pack(fill="x", padx=14)
-            a = ctk.CTkLabel(r, text="", font=MONO, text_color=TEXT, anchor="w")
-            a.pack(side="left")
-            b = ctk.CTkLabel(r, text="", font=MONO, text_color=ACCENT, anchor="e")
+            r.pack(fill="x", padx=16, pady=(4, 0))
+            line = ctk.CTkFrame(r, fg_color="transparent")
+            line.pack(fill="x")
+            ctk.CTkLabel(line, text=f"{i + 1:02d}", font=DATA_S, text_color=MUTED,
+                         width=24, height=18, anchor="w").pack(side="left")
+            a = ctk.CTkLabel(line, text="", font=MONO, text_color=TEXT, height=18, anchor="w")
+            a.pack(side="left", fill="x", expand=True)
+            b = ctk.CTkLabel(line, text="", font=DATA_S, text_color=ACCENT, height=18, anchor="e")
             b.pack(side="right")
+            meter = Meter(r)
+            meter.pack(fill="x", padx=(24, 0), pady=(3, 0))
             self.toprows.append((a, b))
-        ctk.CTkLabel(p, text="").pack(pady=2)
+            self.topbars.append(meter)
+        ctk.CTkLabel(p, text="").pack(pady=3)
 
     def _start_gpu_detect(self):
         threading.Thread(target=self._detect_gpu, daemon=True).start()
@@ -2511,22 +2749,25 @@ class App(ctk.CTk):
         self.graph.push(cpu, mem.percent)
         self.background_scan("cpu", self._tick_cpu_work, self._tick_cpu_done)
         self.background_scan("top", top_consumers, self._show_top, skip_if_busy=True)
-        self.status.configure(text=f"{APP_NAME.upper()} {APP_VERSION}   |   CPU {cpu:.0f}%   |   "
-                                   f"MEM {mem.percent:.0f}%   |   ADMIN: {'YES' if is_admin() else 'NO'}"
-                                   f"   |   {self.access_label()}")
+        self.status.configure(text=f"CPU {cpu:02.0f}%    MEM {mem.percent:02.0f}%    "
+                                   f"ADMIN {'YES' if is_admin() else 'NO'}    ·    {self.access_label()}")
         uptime = int(time.time() - psutil.boot_time())
-        self.clock.configure(text=f"{time.strftime('%H:%M:%S')}   |   UPTIME "
+        self.clock.configure(text=f"{time.strftime('%H:%M')}   ·   UP "
                                    f"{uptime // 3600:02d}:{uptime % 3600 // 60:02d}")
         self.after(TICK_MS, self.tick)
 
     def _show_top(self, rows):
         rows = rows or []
-        for (a, b), (name, ram) in zip(self.toprows, rows):
+        top = max((ram for _name, ram in rows), default=0) or 1
+        for i, ((a, b), (name, ram)) in enumerate(zip(self.toprows, rows)):
             a.configure(text=name)
             b.configure(text=fmt(ram))
-        for a, b in self.toprows[len(rows):]:
+            self.topbars[i].set(ram / top * 100)
+        for i in range(len(rows), len(self.toprows)):
+            a, b = self.toprows[i]
             a.configure(text="")
             b.configure(text="")
+            self.topbars[i].set(0)
 
     def _tick_cpu_work(self):
         # one sample per tick, measured against the previous one, so the window is the
@@ -2567,7 +2808,7 @@ class App(ctk.CTk):
         p = self.panel(fr, "Boost a running game  (CPU priority: high)")
         r = ctk.CTkFrame(p, fg_color="transparent")
         r.pack(fill="x", padx=14, pady=(0, 14))
-        self.game_menu = ctk.CTkOptionMenu(r, values=["(refresh)"], width=300, corner_radius=0, font=MONO,
+        self.game_menu = ctk.CTkOptionMenu(r, values=["(refresh)"], width=300, corner_radius=RADIUS_S, font=MONO,
                                            fg_color=EMPTY, button_color=BORDER, button_hover_color=MUTED,
                                            dropdown_font=MONO, text_color=TEXT)
         self.game_menu.pack(side="left")
@@ -2965,7 +3206,7 @@ class App(ctk.CTk):
         self.pf_auto = self._toggle_row(p, "Apply this profile when the game starts", on=False)
         ctk.CTkLabel(p, text="THE GPU SETTING IS A WINDOWS GRAPHICS PREFERENCE - IT STAYS SET "
                              "UNTIL YOU TURN IT OFF, AND OFF MEANS LET WINDOWS DECIDE",
-                     font=MONO_S, text_color=MUTED, wraplength=740, justify="left").pack(
+                     font=MONO_S, text_color=MUTED, wraplength=640, justify="left").pack(
             anchor="w", padx=14, pady=(0, 8))
         ctk.CTkLabel(p, text="CLOSE THESE APPS ON LAUNCH", font=MONO_S, text_color=MUTED).pack(
             anchor="w", padx=14, pady=(4, 4))
@@ -3209,15 +3450,15 @@ class App(ctk.CTk):
 
     def _watch_poll(self, seen, exes):
         """Apply at most one profile per poll, from a name seen in two consecutive polls."""
-        if not (self._watch and self.watch_on.get() and self.access != "expired"):
-            self._auto_seen, self._auto_primed = {}, False
-            return
         # image name -> the .exe to check against, "" when unknown. An .exe from any
         # profile wins over an empty hint from a shortcut on the same name, so one profile's
         # shortcut cannot remove another profile's guard.
         paths = {}
         for seen_name, seen_path in self._watch:
             paths[seen_name] = paths.get(seen_name) or seen_path
+        if not (self._watch and self.watch_on.get() and self.access != "expired"):
+            self._auto_seen, self._auto_primed = {}, False
+            return
         matched = set()
         for name in paths.keys() & seen:
             want, exes_seen = paths[name], exes.get(name) or set()
@@ -3325,7 +3566,7 @@ class App(ctk.CTk):
             w.destroy()
         widths = (120, 70, 70, 70, 70, 60, 100)
         for c, (h, w) in enumerate(zip(("TARGET", "AVG", "MIN", "MAX", "JITTER", "LOSS", "RATING"), widths)):
-            ctk.CTkLabel(self.ping_grid, text=h, font=MONO_S, text_color=MUTED, width=w,
+            ctk.CTkLabel(self.ping_grid, text=h, font=DATA_S, text_color=MUTED, width=w,
                          anchor="w" if c in (0, 6) else "e").grid(row=0, column=c, pady=(0, 4))
         best = None
         for r, (label, st) in enumerate(results, 1):
@@ -3340,7 +3581,7 @@ class App(ctk.CTk):
                     best = (label, a)
             cells = [label] + vals + [f"{st['loss']:.0f}%", rating]
             for c, (txt, w) in enumerate(zip(cells, widths)):
-                ctk.CTkLabel(self.ping_grid, text=txt, font=MONO, width=w,
+                ctk.CTkLabel(self.ping_grid, text=txt, font=DATA, width=w,
                              text_color=color if c == 6 else TEXT,
                              anchor="w" if c in (0, 6) else "e").grid(row=r, column=c, pady=2)
         if results:
@@ -3365,7 +3606,7 @@ class App(ctk.CTk):
         self.pv.create_rectangle(10, 10, 76, 30, fill=BG, outline=BORDER)
         self.pv.create_text(43, 20, text="BEFORE", fill=TEXT, font=MONO_S)
         self.pv.create_rectangle(PW - 76, 10, PW - 10, 30, fill=ACCENT, outline=ACCENT)
-        self.pv.create_text(PW - 43, 20, text="AFTER", fill="#000000", font=MONO_S)
+        self.pv.create_text(PW - 43, 20, text="AFTER", fill=INK, font=MONO_S)
         self.split = 0.5
         self.pv.bind("<Button-1>", self.drag_split)
         self.pv.bind("<B1-Motion>", self.drag_split)
@@ -3374,7 +3615,8 @@ class App(ctk.CTk):
         ctk.CTkLabel(foot, text="DRAG TO COMPARE BEFORE AND AFTER", font=MONO_S,
                      text_color=MUTED).pack(side="left")
         src_text = ("USING YOUR OWN preview.jpg" if self.using_photo else
-                    "SAMPLE SCENE - DROP A PHOTO NAMED preview.jpg NEXT TO SPACEFLEX TO USE YOUR OWN")
+                    f"SAMPLE SCENE - DROP A PHOTO NAMED preview.jpg NEXT TO "
+                    f"{APP_NAME.upper()} TO USE YOUR OWN")
         ctk.CTkLabel(foot, text=src_text, font=MONO_S, text_color=MUTED).pack(side="right")
 
         p = self.panel(fr, "Presets")
@@ -3416,15 +3658,16 @@ class App(ctk.CTk):
         self.fx_note = ctk.CTkLabel(p, text="", font=MONO_S, text_color=ALERT,
                                     wraplength=600, justify="left")
         self.fx_note.pack(anchor="w", padx=14, pady=(0, 2))
-        ctk.CTkLabel(p, text="KEEP SPACEFLEX OPEN OR MINIMIZED - COLORS RESET WHEN IT CLOSES",
+        ctk.CTkLabel(p, text=f"KEEP {APP_NAME.upper()} OPEN OR MINIMIZED - COLORS RESET "
+                             "WHEN IT CLOSES",
                      font=MONO_S, text_color=MUTED).pack(anchor="w", padx=14, pady=(0, 12))
         self.display_on.on_flip = lambda st: self.refresh_display()
         self.autostart.on_flip = self.set_autostart
 
         p = self.panel(fr, "Adjust")
         self.tab = ctk.CTkSegmentedButton(p, values=["COLOR", "TONE"], command=self.switch_tab,
-                                          corner_radius=0, font=MONO_S, selected_color=ACCENT,
-                                          selected_hover_color="#ff9040", unselected_color=EMPTY,
+                                          corner_radius=RADIUS_S, font=MONO_S, selected_color=EMBER_DIM,
+                                          selected_hover_color=EMBER_DIM, unselected_color=EMPTY,
                                           unselected_hover_color=BORDER, text_color=TEXT)
         self.tab.pack(fill="x", padx=14, pady=(0, 2))
         self.tab.set("COLOR")
@@ -3450,8 +3693,8 @@ class App(ctk.CTk):
         ctk.CTkLabel(top, text=label, font=MONO_S, text_color=MUTED).pack(side="left")
         val = ctk.CTkLabel(top, text=fmt_dv(key, self.dv[key]), font=MONO_S, text_color=ACCENT)
         val.pack(side="right")
-        sl = ctk.CTkSlider(row, from_=lo, to=hi, height=14, corner_radius=0,
-                           button_corner_radius=0, button_length=8, fg_color=EMPTY,
+        sl = ctk.CTkSlider(row, from_=lo, to=hi, height=14, corner_radius=7,
+                           button_corner_radius=7, button_length=12, fg_color=EMPTY,
                            progress_color=ACCENT, button_color=TEXT, button_hover_color=ACCENT,
                            command=lambda v, k=key: self.on_slider(k, v))
         sl.pack(fill="x", pady=(3, 0))
@@ -3609,26 +3852,28 @@ class App(ctk.CTk):
                 "trial": f"TRIAL {self.trial_days_left()}D", "expired": "UNLICENSED"}[self.access]
 
     def refresh_nav_locks(self):
-        for i, (name, (b, _strip)) in enumerate(self.nav.items(), 1):
+        for name, (b, _strip) in self.nav.items():
             tag = "   LOCKED" if name in PREMIUM_PAGES and self.access == "expired" else ""
-            b.configure(text=f"{i:02d}   {name}{tag}")
+            b.configure(text=f"{PAGE_META[name]['no']:02d}   {name}{tag}")
 
     def refresh_access(self):
         self.access = self.compute_access()
         self.refresh_nav_locks()
+        if hasattr(self, "access_lbl"):
+            self.access_lbl.configure(text=f"V{APP_VERSION}   ·   {self.access_label()}")
         if hasattr(self, "lic_badge"):
             self.render_license()
 
     def pg_license(self, fr):
         self.head(fr, "LICENSE", "ONE KEY - ACTIVATE ONCE AND IT STAYS ACTIVATED")
         p = self.panel(fr, "Status")
-        self.lic_badge = ctk.CTkLabel(p, text="", font=("Consolas", 26, "bold"), text_color=TEXT)
+        self.lic_badge = ctk.CTkLabel(p, text="", font=DISPLAY, text_color=TEXT)
         self.lic_badge.pack(anchor="w", padx=14)
         self.lic_desc = ctk.CTkLabel(p, text="", font=MONO_S, text_color=MUTED,
-                                     wraplength=740, justify="left")
+                                     wraplength=640, justify="left")
         self.lic_desc.pack(anchor="w", padx=14, pady=(2, 8))
         self.lic_notice = ctk.CTkLabel(p, text="", font=MONO_S, text_color=ALERT,
-                                       wraplength=740, justify="left")
+                                       wraplength=640, justify="left")
         self.lic_notice.pack(anchor="w", padx=14, pady=(0, 6))
         row = ctk.CTkFrame(p, fg_color="transparent")
         row.pack(fill="x", padx=14, pady=(0, 10))
@@ -3642,9 +3887,10 @@ class App(ctk.CTk):
         self.upd_auto.on_flip = self.set_auto_update
         ctk.CTkLabel(row2, text="INSTALL UPDATES ON LAUNCH WITHOUT ASKING", font=MONO,
                      text_color=TEXT).pack(side="left", padx=(10, 0))
-        ctk.CTkLabel(p, text="ON: A NEW BUILD DOWNLOADS AND REPLACES SPACEFLEX BY ITSELF, THEN REOPENS.\n"
+        ctk.CTkLabel(p, text=f"ON: A NEW BUILD DOWNLOADS AND REPLACES {APP_NAME.upper()} "
+                             "BY ITSELF, THEN REOPENS.\n"
                              "OFF: THE BOTTOM BAR SHOWS THE UPDATE AND WAITS FOR A CLICK.",
-                     font=MONO_S, text_color=MUTED, wraplength=740, justify="left").pack(
+                     font=MONO_S, text_color=MUTED, wraplength=640, justify="left").pack(
             anchor="w", padx=14, pady=(0, 10))
 
         p = self.panel(fr, "Activation")
@@ -3660,7 +3906,7 @@ class App(ctk.CTk):
         button(row2, "BUY A LICENSE", width=150, command=self.open_store).pack(side="left")
         button(row2, "REMOVE KEY", width=120, command=self.remove_license).pack(side="left", padx=8)
         self.lic_status = ctk.CTkLabel(p, text="", font=MONO_S, text_color=MUTED,
-                                       wraplength=740, justify="left")
+                                       wraplength=640, justify="left")
         self.lic_status.pack(anchor="w", padx=14, pady=(0, 12))
 
         p = self.panel(fr, "How it works")
@@ -3668,7 +3914,7 @@ class App(ctk.CTk):
                      "NO ACCOUNT NEEDED. THE CHECK IS A SINGLE HTTPS REQUEST.",
                      "WORKS OFFLINE AFTER ACTIVATION - IT ONLY RECHECKS EVERY FEW DAYS.",
                      "REFUNDED OR CHARGED-BACK KEYS STOP WORKING AUTOMATICALLY."):
-            ctk.CTkLabel(p, text=line, font=MONO_S, text_color=MUTED, wraplength=740,
+            ctk.CTkLabel(p, text=line, font=MONO_S, text_color=MUTED, wraplength=640,
                          justify="left").pack(anchor="w", padx=14, pady=2)
         ctk.CTkLabel(p, text="").pack(pady=4)
 
@@ -3702,7 +3948,7 @@ class App(ctk.CTk):
                     "GAME MODE, PROFILES, DISPLAY AND DISK NEED A KEY.")
             if self.lic.get("key") and self.lic.get("_legacy"):
                 desc = ("THIS LICENSE NEEDS ONE ONLINE CHECK. CONNECT TO THE INTERNET AND "
-                        "REOPEN SPACEFLEX, OR RE-ENTER YOUR KEY.")
+                        f"REOPEN {APP_NAME.upper()}, OR RE-ENTER YOUR KEY.")
         self.lic_badge.configure(text=badge, text_color=color)
         self.lic_desc.configure(text=desc)
 
@@ -3772,7 +4018,7 @@ class App(ctk.CTk):
         p = self.panel(fr, "Gumroad connection")
         ctk.CTkLabel(p, text="ACCESS TOKEN: gumroad.com > SETTINGS > ADVANCED > APPLICATIONS > "
                             "CREATE TOKEN WITH THE view_sales SCOPE",
-                     font=MONO_S, text_color=MUTED, wraplength=760, justify="left").pack(
+                     font=MONO_S, text_color=MUTED, wraplength=680, justify="left").pack(
             anchor="w", padx=14, pady=(0, 6))
         self.dev_token = field(p, "paste your Gumroad access token")
         self.dev_token.configure(show="*")
@@ -3813,7 +4059,7 @@ class App(ctk.CTk):
         button(row2, "VERIFY", primary=True, width=100, command=self.dev_verify).pack(
             side="left", padx=(8, 0))
         self.dev_msg = ctk.CTkLabel(p, text="", font=MONO_S, text_color=MUTED,
-                                    wraplength=740, justify="left")
+                                    wraplength=640, justify="left")
         self.dev_msg.pack(anchor="w", padx=14, pady=(0, 12))
 
     def dev_open_gumroad(self):
@@ -4005,14 +4251,14 @@ class App(ctk.CTk):
             return
         info = self.update_info
         if not messagebox.askyesno(
-                APP_NAME, f"Install SpaceFlex {info['version']}?\n\n"
+                APP_NAME, f"Install {APP_NAME} {info['version']}?\n\n"
                           "The app will close, replace itself, and reopen."):
             return
         self._begin_download(info)
 
     def _begin_download(self, info):
         self.upd_lbl.configure(text="DOWNLOADING 0%", text_color=ACCENT)
-        dest = os.path.join(tempfile.gettempdir(), f"SpaceFlex_{info['version']}.exe")
+        dest = os.path.join(tempfile.gettempdir(), f"{APP_NAME}_{info['version']}.exe")
         threading.Thread(target=self._dl_worker, args=(info, dest), daemon=True).start()
 
     def _dl_worker(self, info, dest):
@@ -4084,7 +4330,7 @@ class App(ctk.CTk):
 
     # ---- disk analyzer
     def pg_disk(self, fr):
-        self.head(fr, "DISK ANALYZER", "FIND THE FILES TAKING UP THE MOST SPACE IN A FOLDER OR DRIVE")
+        self.head(fr, "DISK", "FIND THE FILES TAKING UP THE MOST SPACE IN A FOLDER OR DRIVE")
         p = self.panel(fr, "Scan")
         row = ctk.CTkFrame(p, fg_color="transparent")
         row.pack(fill="x", padx=14, pady=(0, 8))
@@ -4129,9 +4375,9 @@ class App(ctk.CTk):
         for path, size in files:
             r = ctk.CTkFrame(self.disk_list, fg_color="transparent")
             r.pack(fill="x", pady=3, padx=8)
-            ctk.CTkLabel(r, text=fmt(size), font=MONO_B, text_color=ACCENT, width=90, anchor="w").pack(side="left")
+            ctk.CTkLabel(r, text=fmt(size), font=DATA, text_color=ACCENT, width=90, anchor="w").pack(side="left")
             short = path if len(path) <= 70 else path[:30] + "..." + path[-37:]
-            ctk.CTkLabel(r, text=short, font=MONO, text_color=TEXT, anchor="w").pack(
+            ctk.CTkLabel(r, text=short, font=DATA_S, text_color=TEXT, anchor="w").pack(
                 side="left", padx=(6, 8), fill="x", expand=True)
             button(r, "SHOW", width=70, command=lambda p=path: self.reveal(p)).pack(side="right")
         self.disk_status.configure(text=f"TOP {len(files)} LARGEST FILES IN THIS FOLDER")
@@ -4157,7 +4403,7 @@ class App(ctk.CTk):
         self.clean_btn.pack(side="left", padx=10)
         self.clean_status = ctk.CTkLabel(row, text="", font=MONO_S, text_color=MUTED)
         self.clean_status.pack(side="left", padx=8)
-        self.clist = ctk.CTkScrollableFrame(fr, fg_color=PANEL, corner_radius=0, border_width=1,
+        self.clist = ctk.CTkScrollableFrame(fr, fg_color=PANEL, corner_radius=RADIUS, border_width=1,
                                             border_color=BORDER)
         self.clist.pack(fill="both", expand=True, padx=26, pady=14)
         self.found, self.cvars = {}, {}
@@ -4188,7 +4434,8 @@ class App(ctk.CTk):
             total += size
             # "N/A" rather than "0 B" when the shell could not report the bin at all
             shown = "N/A" if name == RECYCLE and self._recycle_unknown else fmt(size)
-            cb = checkbox(self.clist, f"{name:<22} {shown:>10}" + (f"   {len(files)} files" if files else ""))
+            cb = checkbox(self.clist, f"{name:<22} {shown:>10}" +
+                          (f"   {len(files)} files" if files else ""), font=DATA)
             cb.select()
             cb.pack(anchor="w", pady=7, padx=12)
             self.cvars[name] = cb
@@ -4257,7 +4504,7 @@ class App(ctk.CTk):
         self.bg_status.pack(side="left", padx=8)
 
         self.bg_list = ctk.CTkScrollableFrame(
-            fr, fg_color=PANEL, corner_radius=0, border_width=1, border_color=BORDER,
+            fr, fg_color=PANEL, corner_radius=RADIUS, border_width=1, border_color=BORDER,
             scrollbar_fg_color=PANEL, scrollbar_button_color=BORDER,
             scrollbar_button_hover_color=MUTED)
         self.bg_list.pack(fill="both", expand=True, padx=26, pady=(12, 8))
@@ -4321,13 +4568,13 @@ class App(ctk.CTk):
         row = ctk.CTkFrame(self.bg_list, fg_color="transparent")
         row.pack(fill="x", padx=8)
         ctk.CTkLabel(row, text="", width=28).pack(side="left")
-        ctk.CTkLabel(row, text="APP", font=MONO_S, text_color=MUTED, width=210,
+        ctk.CTkLabel(row, text="APP", font=DATA_S, text_color=MUTED, width=210,
                      anchor="w").pack(side="left", padx=(10, 0))
-        ctk.CTkLabel(row, text="TYPE", font=MONO_S, text_color=MUTED, width=80,
+        ctk.CTkLabel(row, text="TYPE", font=DATA_S, text_color=MUTED, width=80,
                      anchor="w").pack(side="left")
-        ctk.CTkLabel(row, text="PROCS", font=MONO_S, text_color=MUTED, width=60,
+        ctk.CTkLabel(row, text="PROCS", font=DATA_S, text_color=MUTED, width=60,
                      anchor="w").pack(side="left")
-        ctk.CTkLabel(row, text="MEMORY", font=MONO_S, text_color=MUTED, width=90,
+        ctk.CTkLabel(row, text="MEMORY", font=DATA_S, text_color=MUTED, width=90,
                      anchor="e").pack(side="right", padx=(0, 8))
 
     def _bg_row(self, g, muted=False, safe=True):
@@ -4339,13 +4586,13 @@ class App(ctk.CTk):
         # apps are the exception and stay off until you tick them yourself
         if safe and g["group"] not in OPT_IN_GROUPS:
             cb.select()
-        ctk.CTkLabel(row, text=g["label"], font=MONO_B, text_color=LINE2 if muted else TEXT,
+        ctk.CTkLabel(row, text=g["label"], font=DATA, text_color=MUTED if muted else TEXT,
                      width=210, anchor="w").pack(side="left", padx=(10, 0))
-        ctk.CTkLabel(row, text=g["group"], font=MONO_S, text_color=MUTED,
+        ctk.CTkLabel(row, text=g["group"], font=DATA_S, text_color=MUTED,
                      width=80, anchor="w").pack(side="left")
-        ctk.CTkLabel(row, text=f"{len(g['pids'])} PROC", font=MONO_S, text_color=MUTED,
+        ctk.CTkLabel(row, text=f"{len(g['pids'])} PROC", font=DATA_S, text_color=MUTED,
                      width=60, anchor="w").pack(side="left")
-        ctk.CTkLabel(row, text=fmt(g["ram"]), font=MONO, text_color=ACCENT,
+        ctk.CTkLabel(row, text=fmt(g["ram"]), font=DATA, text_color=ACCENT,
                      width=90, anchor="e").pack(side="right", padx=(0, 8))
         key = f"{g['label']}|{g['pids'][0]}"
         self.bg_vars[key] = (cb, g)
@@ -4484,7 +4731,7 @@ class App(ctk.CTk):
     def pg_start(self, fr):
         self.head(fr, "STARTUP", "CHOOSE WHAT LAUNCHES AT SIGN-IN. NOTHING IS UNINSTALLED.")
         button(fr, "REFRESH", width=110, command=self.refresh_startup).pack(anchor="w", padx=26)
-        self.slist = ctk.CTkScrollableFrame(fr, fg_color=PANEL, corner_radius=0, border_width=1,
+        self.slist = ctk.CTkScrollableFrame(fr, fg_color=PANEL, corner_radius=RADIUS, border_width=1,
                                             border_color=BORDER)
         self.slist.pack(fill="both", expand=True, padx=26, pady=14)
         self.refresh_startup()
@@ -4497,10 +4744,13 @@ class App(ctk.CTk):
             ctk.CTkLabel(self.slist, text="NO STARTUP ITEMS FOUND", font=MONO_S,
                          text_color=MUTED).pack(pady=20)
         for name, scope, hn, on in items:
+            # the app's own Run value keeps the legacy SpaceFlex name for compatibility;
+            # show it as Fettle without changing the registry value toggle() rewrites
+            shown = startup_display_name(name)
             row = ctk.CTkFrame(self.slist, fg_color="transparent")
             row.pack(fill="x", pady=6, padx=8)
             Toggle(row, on=on, command=lambda state, h=hn, n=name: self.toggle(h, n, state)).pack(side="left")
-            ctk.CTkLabel(row, text=name, font=MONO_B, text_color=TEXT).pack(side="left", padx=(12, 0))
+            ctk.CTkLabel(row, text=shown, font=MONO_B, text_color=TEXT).pack(side="left", padx=(12, 0))
             ctk.CTkLabel(row, text=f"   {scope}", font=MONO_S, text_color=MUTED).pack(side="left")
 
     def toggle(self, hn, name, state):
@@ -4527,7 +4777,7 @@ if __name__ == "__main__":
         log_event("second copy refused")
         # a manual launch is told why nothing opened; the autostart copy stays silent
         if "--minimized" not in sys.argv:
-            messagebox.showinfo(APP_NAME, "SpaceFlex is already running - look for its window "
+            messagebox.showinfo(APP_NAME, f"{APP_NAME} is already running - look for its window "
                                           "in the taskbar.")
         sys.exit(0)
     clean_stale_update()
