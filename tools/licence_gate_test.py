@@ -26,6 +26,7 @@ EXE = DIST / "SpaceFlexGateTest.exe"
 APP_DATA = BUILD / "appdata"
 ALLOWED_PRODUCT_ID = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 TEST_PRODUCT_ID = "test-product"
+BUNDLED_ASSETS = ("preview.jpg", "CREDITS.md")
 
 
 def patch_source(text, product_id=TEST_PRODUCT_ID, dev_tools=False):
@@ -57,10 +58,21 @@ def patch_source(text, product_id=TEST_PRODUCT_ID, dev_tools=False):
 
 def patch_spec(text):
     """Rename the copied spec's exe so the normal dist artifact is never touched."""
-    old = "name='SpaceFlex'"
+    old = "name='Fettle'"
     if text.count(old) != 1:
-        raise SystemExit("SpaceFlex.spec does not have exactly one name='SpaceFlex'")
+        raise SystemExit("SpaceFlex.spec does not have exactly one name='Fettle'")
     return text.replace(old, "name='SpaceFlexGateTest'", 1)
+
+
+def copy_assets(dest):
+    """Copy the bundled preview and its credits into the throwaway build tree."""
+    out = Path(dest) / "assets"
+    out.mkdir(parents=True, exist_ok=True)
+    for name in BUNDLED_ASSETS:
+        src = ROOT / "assets" / name
+        if not src.is_file():
+            raise SystemExit(f"Missing {src}; the copied spec needs the bundled Display assets")
+        shutil.copy2(src, out / name)
 
 
 def _remove_tree(path):
@@ -81,6 +93,7 @@ def build(dev_tools=False):
     with open(BUILD / "spaceflex.py", "w", encoding="utf-8", newline="") as f:
         f.write(patched)
     shutil.copy2(ICON, BUILD / "spaceflex.ico")
+    copy_assets(BUILD)
     with open(BUILD / "SpaceFlex.spec", "w", encoding="utf-8", newline="") as f:
         f.write(patch_spec(SPEC.read_text(encoding="utf-8")))
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm",

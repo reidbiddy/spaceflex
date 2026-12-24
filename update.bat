@@ -1,10 +1,11 @@
 @echo off
 REM Fettle manual updater - for when the app itself cannot start or update.
-REM Put this next to SpaceFlex.exe and double-click it. Close Fettle first.
+REM Put this next to Fettle.exe (or an older SpaceFlex.exe) and double-click it. Close Fettle first.
 setlocal
-set "URL=https://github.com/reidbiddy/spaceflex/releases/latest/download/SpaceFlex.exe"
-set "EXE=%~dp0SpaceFlex.exe"
-set "NEW=%~dp0SpaceFlex.new.exe"
+set "URL=https://github.com/reidbiddy/spaceflex/releases/latest/download/Fettle.exe"
+set "EXE=%~dp0Fettle.exe"
+if not exist "%EXE%" if exist "%~dp0SpaceFlex.exe" set "EXE=%~dp0SpaceFlex.exe"
+set "NEW=%~dp0Fettle.new.exe"
 
 where curl >nul 2>&1 || goto nocurl
 

@@ -1,5 +1,6 @@
 """Tests for tools/licence_gate_test.py's copy-only patching."""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -56,7 +57,16 @@ class GateHelperTest(unittest.TestCase):
     def test_patch_spec_renames_only_the_exe(self):
         out = gate.patch_spec(self.spec)
         self.assertIn("name='SpaceFlexGateTest'", out)
-        self.assertNotIn("name='SpaceFlex'", out)
+        self.assertNotIn("name='Fettle'", out)
+
+    def test_copy_assets_includes_the_bundled_preview_and_credits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gate.copy_assets(tmp)
+            for name in gate.BUNDLED_ASSETS:
+                copied = Path(tmp) / "assets" / name
+                self.assertTrue(copied.is_file(), f"{name} must be copied for the temp spec")
+                self.assertEqual(copied.read_bytes(),
+                                 (ROOT / "assets" / name).read_bytes())
 
 
 if __name__ == "__main__":

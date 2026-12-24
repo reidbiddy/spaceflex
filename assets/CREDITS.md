@@ -14,6 +14,6 @@ page.
   on-screen preview (640 x 300) and applies the user's color grading to it.
 
 You can replace the DISPLAY preview with your own photo: drop `preview.jpg` (or `preview.jpeg`
-/ `preview.png`) next to `SpaceFlex.exe`, or in an `assets` folder beside it. A user-supplied
-file takes precedence over this bundled image. Click the credit line under the preview in
-the app for this attribution.
+/ `preview.png`) next to `Fettle.exe` (or an older `SpaceFlex.exe`), or in an `assets` folder
+beside it. A user-supplied file takes precedence over this bundled image. Click the credit
+line under the preview in the app for this attribution.

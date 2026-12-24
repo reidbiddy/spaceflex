@@ -1,8 +1,8 @@
-"""Pin the legacy SpaceFlex identities a rename must not touch.
+"""Pin the Fettle exe name and the legacy SpaceFlex identities a rename must not touch.
 
-The product is Fettle, but the repo, exe, settings folder, registry keys, mutex,
-power-plan marker and updater keep the old names so existing installs keep updating
-and retaining their licences, trial anchors and applied plans.
+The product and its exe are Fettle, but the repo, spec, settings folder, registry keys,
+mutex and power-plan marker keep the old names so existing installs keep updating and
+retaining their licences, trial anchors and applied plans.
 """
 import inspect
 import os
@@ -29,9 +29,20 @@ class BrandIdentityTest(unittest.TestCase):
         self.assertEqual(os.path.basename(sf.LOG_FILE), "spaceflex.log")
         default = inspect.signature(sf.claim_single_instance).parameters["name"].default
         self.assertEqual(default, r"Local\SpaceFlex_instance")
-        self.assertEqual(os.path.basename(release.EXE), "SpaceFlex.exe")
         self.assertEqual(os.path.basename(release.SPEC), "SpaceFlex.spec")
         self.assertEqual(sf.UPDATE_CONFIG["github_repo"], "reidbiddy/spaceflex")
+
+    def test_build_and_asset_use_the_fettle_exe_name(self):
+        self.assertEqual(os.path.basename(release.EXE), "Fettle.exe")
+        with open(os.path.join(ROOT, "SpaceFlex.spec"), encoding="utf-8") as f:
+            self.assertIn("name='Fettle'", f.read())
+        with open(os.path.join(ROOT, "build.bat"), encoding="utf-8") as f:
+            self.assertIn(r"dist\Fettle.exe", f.read())
+        with open(os.path.join(ROOT, "update.bat"), encoding="utf-8") as f:
+            bat = f.read()
+        self.assertIn("/releases/latest/download/Fettle.exe", bat)
+        self.assertIn(r"%~dp0SpaceFlex.exe", bat,
+                      "the manual updater must still find an older SpaceFlex.exe install")
 
     def test_startup_displays_the_new_name_for_our_legacy_run_value(self):
         self.assertEqual(sf.startup_display_name("SpaceFlex"), "Fettle")
@@ -84,8 +95,8 @@ class ReleaseNameTest(unittest.TestCase):
             self.assertIsNone(release.publish("someone/spaceflex", "3.0.0"))
         create = next(c for c in calls if c[:3] == ["gh", "release", "create"])
         self.assertEqual(create[create.index("--title") + 1], "Fettle 3.0.0")
-        self.assertEqual(os.path.basename(create[4]), "SpaceFlex.exe",
-                         "the updater expects the legacy exe asset name")
+        self.assertEqual(os.path.basename(create[4]), "Fettle.exe",
+                         "the release asset carries the Fettle.exe name")
 
 
 if __name__ == "__main__":

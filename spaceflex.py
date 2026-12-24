@@ -1,6 +1,6 @@
 """
 Fettle - premium PC optimizer with Game Mode (Windows)
-(the repo, exe, config folder and updater keep their original SpaceFlex names so
+(the repo, config folder and updater keep their original SpaceFlex names so
 existing installs, licences and settings carry over)
 Requires: pip install psutil customtkinter pillow
 Build:    python release.py --dry-run  (or python -m PyInstaller --noconfirm SpaceFlex.spec;
@@ -542,7 +542,7 @@ def game_mode_state():
 
 # ---- profiles + benchmark helpers
 # legacy paths on purpose: settings, licences, trial anchors and the undo journal all
-# live here, and the updater replaces SpaceFlex.exe in place
+# live here, and the updater replaces the running exe in place
 CONFIG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), LEGACY_NAME)
 APP_KEY = LEGACY_APP_KEY            # HKCU key for our own state: trial anchors, plan copy
 PROFILE_FILE = os.path.join(CONFIG_DIR, "profiles.json")
@@ -2034,7 +2034,7 @@ UPDATE_CONFIG = {
 
 def devtools_enabled():
     # --dev is a developer-build switch, not a way into a sellable build. A build with a
-    # product config ignores the flag; otherwise `SpaceFlex.exe --dev` opens DEV TOOLS and
+    # product config ignores the flag; otherwise `Fettle.exe --dev` opens DEV TOOLS and
     # TEST- keys unlock premium in a licensed build.
     if license_enabled():
         return bool(LICENSE_CONFIG.get("dev_tools"))

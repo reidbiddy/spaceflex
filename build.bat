@@ -10,5 +10,5 @@ if errorlevel 1 (
   exit /b 1
 )
 echo.
-echo Build OK: Fettle -^> dist\SpaceFlex.exe
-start "" "dist\SpaceFlex.exe" %*
+echo Build OK: Fettle -^> dist\Fettle.exe
+start "" "dist\Fettle.exe" %*

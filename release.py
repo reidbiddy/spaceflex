@@ -1,6 +1,6 @@
-"""One-command Fettle release (the repo, exe and updater keep the SpaceFlex names).
+"""One-command Fettle release (the repo and state paths keep the SpaceFlex names).
 
-Bumps APP_VERSION in spaceflex.py, builds dist/SpaceFlex.exe with PyInstaller, then
+Bumps APP_VERSION in spaceflex.py, builds dist/Fettle.exe with PyInstaller, then
 publishes it to the GitHub repo named in UPDATE_CONFIG["github_repo"] as a release.
 Fettle's own updater reads that repo's newest release, so every run of this makes
 the new build show up in the app's bottom bar.
@@ -23,7 +23,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(ROOT, "spaceflex.py")
-EXE = os.path.join(ROOT, "dist", "SpaceFlex.exe")
+EXE = os.path.join(ROOT, "dist", "Fettle.exe")
 ICON = os.path.join(ROOT, "spaceflex.ico")
 SPEC = os.path.join(ROOT, "SpaceFlex.spec")
 VER_RE = re.compile(r'^APP_VERSION = "([0-9]+(?:\.[0-9]+)*)"$', re.M)
@@ -34,7 +34,7 @@ PREVIEW_CREDIT_NOTE = (
     "DISPLAY preview image: SuperTuxKart in-game screenshot by STK dev team, CC BY 3.0 "
     "(https://creativecommons.org/licenses/by/3.0/). "
     "Source: https://commons.wikimedia.org/wiki/File:Supertuxkart-0.9-screenshot-2.jpg. "
-    "Center-cropped and resized in the app. Drop preview.jpg next to SpaceFlex.exe to use your own."
+    "Center-cropped and resized in the app. Drop preview.jpg next to Fettle.exe to use your own."
 )
 
 
@@ -101,7 +101,7 @@ def build():
     else:
         cmd = [sys.executable, "-m", "PyInstaller", "--onefile", "--windowed",
                "--collect-all", "customtkinter", "--collect-all", "psutil",
-               "--noconfirm", "--name", "SpaceFlex",
+               "--noconfirm", "--name", "Fettle",
                "--icon", ICON, "--add-data", f"{ICON}{os.pathsep}."]
         cmd.append(SRC)
     if run(cmd).returncode != 0 or not os.path.isfile(EXE):
